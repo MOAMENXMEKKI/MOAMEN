@@ -35,14 +35,19 @@ import {
 } from './data/wallpapers';
 import { STRINGS, ThemeId, THEMES } from './data/themes';
 import {
-  derivePinProtectedVaultId,
-  normalizeBackupContact,
   normalizeCurrency,
   parseBackupJSONToState,
-  pullBackupVaultFromCloud,
-  pushBackupVaultToCloud,
+  pullUserBackupFromCloud,
+  pushUserBackupToCloud,
   sanitizeDebtInput,
 } from './services/debtService';
+import {
+  BackupAuthUser,
+  completeWebGoogleRedirectSignIn,
+  signInWithGoogleForBackup,
+  signOutGoogleBackup,
+  subscribeBackupAuthState,
+} from './firebase';
 import {
   generateLocalId,
   loadLocalState,
@@ -96,6 +101,9 @@ export default function App() {
   stateRef.current = appState;
 
   const [phoneIsDark, setPhoneIsDark] = useState<boolean>(() => getPhonePrefersDark());
+  const [backupUser, setBackupUser] = useState<BackupAuthUser | null>(null);
+  const backupUserRef = useRef<BackupAuthUser | null>(backupUser);
+  backupUserRef.current = backupUser;
   const [backupBusy, setBackupBusy] = useState(false);
   const [dataError, setDataError] = useState<string | null>(null);
   const autoBackupTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -120,8 +128,6 @@ export default function App() {
     chargesByDebt,
     wallets,
     walletTxs,
-    backupContact,
-    backupVaultKey,
     autoBackupEnabled,
     lastBackupAt,
   } = appState;
@@ -723,6 +729,25 @@ export default function App() {
     return () => window.removeEventListener('moamen:fullscreen-alert', onFullScreenAlert);
   }, []);
 
+  // Sync Firebase Google Sign-In state for backups and complete any pending web redirect sign-in
+  useEffect(() => {
+    const unsubscribe = subscribeBackupAuthState((user) => {
+      setBackupUser(user);
+    });
+    completeWebGoogleRedirectSignIn()
+      .then(async (redirectUser) => {
+        if (!redirectUser) return;
+        setBackupUser(redirectUser);
+        backupUserRef.current = redirectUser;
+        await syncUserAfterGoogleSignIn(redirectUser);
+      })
+      .catch((err) => {
+        console.error('[Moamen Auth] Redirect completion error:', err);
+      });
+    return () => unsubscribe();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   // Clean up pending debounced auto-backup timer on unmount
   useEffect(() => {
     return () => {
@@ -733,8 +758,8 @@ export default function App() {
   }, []);
 
   function scheduleAutoBackup() {
-    const contact = stateRef.current.backupContact;
-    if (!contact || !stateRef.current.autoBackupEnabled) return;
+    const uid = backupUserRef.current?.uid;
+    if (!uid || !stateRef.current.autoBackupEnabled) return;
 
     if (autoBackupTimerRef.current) {
       clearTimeout(autoBackupTimerRef.current);
@@ -742,17 +767,16 @@ export default function App() {
 
     autoBackupTimerRef.current = setTimeout(() => {
       autoBackupTimerRef.current = null;
+      const activeUid = backupUserRef.current?.uid;
       const latest = stateRef.current;
-      if (!latest.backupContact || !latest.autoBackupEnabled) return;
-      const targetKey = latest.backupVaultKey || latest.backupContact;
-      const isDerived = Boolean(latest.backupVaultKey);
-      pushBackupVaultToCloud(targetKey, latest, isDerived)
+      if (!activeUid || !latest.autoBackupEnabled) return;
+      pushUserBackupToCloud(activeUid, latest)
         .then(() => {
           setDataError(null);
           markBackupDone();
         })
         .catch((err) => {
-          console.error('Auto backup sync error:', err);
+          console.error('[Moamen Backup] Auto backup sync error:', err);
         });
     }, 700);
   }
@@ -1303,20 +1327,13 @@ export default function App() {
     scheduleAutoBackup();
   }
 
-  // --- PIN-Protected Email or Phone Number Cloud Backup Handlers (Backups Only — No Login) ---
+  // --- Google Sign-In Cloud Backup Handlers (users/{uid}/backups/latest) ---
 
-  async function handleSaveBackupContact(
-    rawInput: string,
-    rawPin: string
-  ): Promise<{ contact: string; restored: boolean }> {
-    const { display } = normalizeBackupContact(rawInput);
-    const vaultKey = await derivePinProtectedVaultId(display, rawPin);
+  async function syncUserAfterGoogleSignIn(user: BackupAuthUser): Promise<{ email: string | null; restored: boolean }> {
     setBackupBusy(true);
     try {
       const localState = commitState((prev) => ({
         ...prev,
-        backupContact: display,
-        backupVaultKey: vaultKey,
         autoBackupEnabled: true,
       }));
 
@@ -1325,15 +1342,13 @@ export default function App() {
         localState.wallets.some((w) => w.balance > 0 || w.isHidden) ||
         localState.walletTxs.length > 0;
 
-      const cloud = await pullBackupVaultFromCloud(vaultKey, true);
+      const cloud = await pullUserBackupFromCloud(user.uid);
       let restored = false;
 
       if (cloud.hasCloudData && !localHasData) {
         restored = true;
         commitState((prev) => ({
           ...prev,
-          backupContact: display,
-          backupVaultKey: vaultKey,
           profile: cloud.profile ? { ...cloud.profile, uid: 'local' } : prev.profile,
           debts: cloud.debts,
           paymentsByDebt: cloud.paymentsByDebt,
@@ -1346,11 +1361,9 @@ export default function App() {
           lastBackupAt: new Date().toISOString(),
         }));
       } else {
-        await pushBackupVaultToCloud(vaultKey, localState, true);
+        await pushUserBackupToCloud(user.uid, localState);
         commitState((prev) => ({
           ...prev,
-          backupContact: display,
-          backupVaultKey: vaultKey,
           deletedDebtIds: [],
           deletedWalletTxIds: [],
           autoBackupEnabled: true,
@@ -1359,7 +1372,33 @@ export default function App() {
       }
 
       setDataError(null);
-      return { contact: display, restored };
+      return { email: user.email || user.displayName, restored };
+    } finally {
+      setBackupBusy(false);
+    }
+  }
+
+  async function handleGoogleSignIn(): Promise<{ email: string | null; restored: boolean } | null> {
+    setBackupBusy(true);
+    try {
+      const user = await signInWithGoogleForBackup(false);
+      if (!user) return null; // Redirect flow navigated away
+      setBackupUser(user);
+      backupUserRef.current = user;
+      return await syncUserAfterGoogleSignIn(user);
+    } finally {
+      setBackupBusy(false);
+    }
+  }
+
+  async function handleGoogleSwitchAccount(): Promise<{ email: string | null; restored: boolean } | null> {
+    setBackupBusy(true);
+    try {
+      const user = await signInWithGoogleForBackup(true);
+      if (!user) return null; // Redirect flow navigated away
+      setBackupUser(user);
+      backupUserRef.current = user;
+      return await syncUserAfterGoogleSignIn(user);
     } finally {
       setBackupBusy(false);
     }
@@ -1367,28 +1406,27 @@ export default function App() {
 
   function handleToggleAutoBackup(enabled: boolean) {
     const next = commitState((prev) => ({ ...prev, autoBackupEnabled: enabled }));
-    if (enabled && next.backupContact) {
-      const targetKey = next.backupVaultKey || next.backupContact;
-      const isDerived = Boolean(next.backupVaultKey);
+    const uid = backupUserRef.current?.uid;
+    if (enabled && uid) {
       setBackupBusy(true);
-      pushBackupVaultToCloud(targetKey, next, isDerived)
+      pushUserBackupToCloud(uid, next)
         .then(() => {
           setDataError(null);
           markBackupDone();
         })
-        .catch((err) => console.error('Auto backup enable sync error:', err))
+        .catch((err) => console.error('[Moamen Backup] Auto backup enable sync error:', err))
         .finally(() => setBackupBusy(false));
     }
   }
 
   async function handleBackupNow() {
-    const contact = stateRef.current.backupContact;
-    if (!contact) return;
-    const targetKey = stateRef.current.backupVaultKey || contact;
-    const isDerived = Boolean(stateRef.current.backupVaultKey);
+    const uid = backupUserRef.current?.uid;
+    if (!uid) {
+      throw new Error('auth/not-signed-in');
+    }
     setBackupBusy(true);
     try {
-      await pushBackupVaultToCloud(targetKey, stateRef.current, isDerived);
+      await pushUserBackupToCloud(uid, stateRef.current);
       setDataError(null);
       markBackupDone();
     } finally {
@@ -1397,13 +1435,13 @@ export default function App() {
   }
 
   async function handleRestoreFromCloud(): Promise<boolean> {
-    const contact = stateRef.current.backupContact;
-    if (!contact) return false;
-    const targetKey = stateRef.current.backupVaultKey || contact;
-    const isDerived = Boolean(stateRef.current.backupVaultKey);
+    const uid = backupUserRef.current?.uid;
+    if (!uid) {
+      throw new Error('auth/not-signed-in');
+    }
     setBackupBusy(true);
     try {
-      const cloud = await pullBackupVaultFromCloud(targetKey, isDerived);
+      const cloud = await pullUserBackupFromCloud(uid);
       if (cloud.hasCloudData) {
         commitState((prev) => ({
           ...prev,
@@ -1436,16 +1474,14 @@ export default function App() {
     };
   }
 
-  function handleDisconnectBackupContact() {
+  async function handleGoogleSignOut(): Promise<void> {
     if (autoBackupTimerRef.current) {
       clearTimeout(autoBackupTimerRef.current);
       autoBackupTimerRef.current = null;
     }
-    commitState((prev) => ({
-      ...prev,
-      backupContact: null,
-      backupVaultKey: null,
-    }));
+    await signOutGoogleBackup();
+    backupUserRef.current = null;
+    setBackupUser(null);
   }
 
   function openAddModal() {
@@ -1911,8 +1947,7 @@ export default function App() {
 
       <SettingsModal
         isOpen={settingsOpen}
-        backupContact={backupContact}
-        backupPinProtected={Boolean(backupVaultKey)}
+        backupUser={backupUser}
         autoBackupEnabled={autoBackupEnabled}
         lastBackupAt={lastBackupAt}
         backupBusy={backupBusy}
@@ -1926,12 +1961,13 @@ export default function App() {
         effectiveAppIconId={effectiveAppIconId}
         onClose={() => setSettingsOpen(false)}
         onUpdateProfile={handleUpdateProfile}
-        onSaveBackupContact={handleSaveBackupContact}
+        onSignInWithGoogle={handleGoogleSignIn}
+        onSwitchGoogleAccount={handleGoogleSwitchAccount}
         onToggleAutoBackup={handleToggleAutoBackup}
         onBackupNow={handleBackupNow}
         onRestoreFromCloud={handleRestoreFromCloud}
         onRestoreJsonFile={handleRestoreJsonFile}
-        onDisconnectBackupContact={handleDisconnectBackupContact}
+        onSignOutGoogle={handleGoogleSignOut}
       />
 
       <FullScreenAlertOverlay

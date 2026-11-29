@@ -33,10 +33,6 @@ export interface LocalAppState {
   walletTxs: WalletTransaction[];
   deletedDebtIds: string[];
   deletedWalletTxIds: string[];
-  /** Saved email or phone number used strictly for creating & restoring cloud backups. */
-  backupContact: string | null;
-  /** PBKDF2-derived 64-char hex vault ID (combines contact + secret backup PIN; raw PIN is never stored). */
-  backupVaultKey: string | null;
   autoBackupEnabled: boolean;
   lastBackupAt: string | null;
 }
@@ -113,8 +109,6 @@ export function createDefaultLocalState(): LocalAppState {
     walletTxs: [],
     deletedDebtIds: [],
     deletedWalletTxIds: [],
-    backupContact: null,
-    backupVaultKey: null,
     autoBackupEnabled: true,
     lastBackupAt: null,
   };
@@ -196,14 +190,6 @@ export function loadLocalState(): LocalAppState {
       walletTxs: Array.isArray(parsed.walletTxs) ? parsed.walletTxs : [],
       deletedDebtIds: Array.isArray(parsed.deletedDebtIds) ? parsed.deletedDebtIds : [],
       deletedWalletTxIds: Array.isArray(parsed.deletedWalletTxIds) ? parsed.deletedWalletTxIds : [],
-      backupContact:
-        typeof parsed.backupContact === 'string' && parsed.backupContact.trim()
-          ? parsed.backupContact.trim()
-          : null,
-      backupVaultKey:
-        typeof parsed.backupVaultKey === 'string' && /^[a-f0-9]{64}$/.test(parsed.backupVaultKey)
-          ? parsed.backupVaultKey
-          : null,
       autoBackupEnabled:
         typeof parsed.autoBackupEnabled === 'boolean' ? parsed.autoBackupEnabled : true,
       lastBackupAt: typeof parsed.lastBackupAt === 'string' ? parsed.lastBackupAt : null,

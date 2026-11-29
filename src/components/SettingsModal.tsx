@@ -10,21 +10,19 @@ import {
   EyeOff,
   Image,
   LayoutGrid,
-  Lock,
+  LogOut,
   Mail,
   Maximize2,
   Music,
   Palette,
-  Phone,
+  RefreshCw,
   RotateCcw,
   ShieldAlert,
-  ShieldCheck,
   Sliders,
   SlidersHorizontal,
   Smartphone,
   Square,
   Timer,
-  Trash2,
   User,
   Vibrate,
   Volume2,
@@ -118,6 +116,7 @@ import {
   scheduleDelayedTestNotification,
   sendTestPhoneNotification,
 } from '../services/notificationService';
+import { BackupAuthUser } from '../firebase';
 import { AppIcon } from './AppIcon';
 import { PersonAlertBadge } from './PersonAlertBadge';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -126,8 +125,7 @@ import { useSwipeBack } from '../hooks/useSwipeBack';
 
 interface SettingsModalProps {
   isOpen: boolean;
-  backupContact: string | null;
-  backupPinProtected: boolean;
+  backupUser: BackupAuthUser | null;
   autoBackupEnabled: boolean;
   lastBackupAt: string | null;
   backupBusy: boolean;
@@ -176,15 +174,13 @@ interface SettingsModalProps {
       >
     >
   ) => Promise<void>;
-  onSaveBackupContact: (
-    rawInput: string,
-    rawPin: string
-  ) => Promise<{ contact: string; restored: boolean }>;
+  onSignInWithGoogle: () => Promise<{ email: string | null; restored: boolean } | null>;
+  onSwitchGoogleAccount: () => Promise<{ email: string | null; restored: boolean } | null>;
   onToggleAutoBackup: (enabled: boolean) => void;
   onBackupNow: () => Promise<void>;
   onRestoreFromCloud: () => Promise<boolean>;
   onRestoreJsonFile: (rawJsonText: string) => Promise<{ importedDebts: number; importedWallets: number }>;
-  onDisconnectBackupContact: () => void;
+  onSignOutGoogle: () => Promise<void>;
 }
 
 type NavPickerFilter = 'all' | 'samsung' | 'colored' | 'mono';
@@ -208,28 +204,93 @@ function formatBackupTime(iso: string | null, lang: AppLanguage): string | null 
   }).format(date);
 }
 
+function parseBackupErrorDetails(err: unknown): { code: string; message: string } {
+  const rawCode =
+    err && typeof err === 'object' && 'code' in err && typeof (err as { code?: unknown }).code === 'string'
+      ? (err as { code: string }).code
+      : '';
+  const rawMsg =
+    err instanceof Error
+      ? err.message
+      : err && typeof err === 'object' && 'message' in err && typeof (err as { message?: unknown }).message === 'string'
+      ? (err as { message: string }).message
+      : String(err ?? '');
+
+  if (rawMsg.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(rawMsg) as { code?: unknown; error?: unknown };
+      const parsedCode = typeof parsed.code === 'string' ? parsed.code : rawCode;
+      const parsedMsg = typeof parsed.error === 'string' ? parsed.error : rawMsg;
+      return { code: parsedCode, message: parsedMsg };
+    } catch {
+      // Fall through to raw message
+    }
+  }
+  return { code: rawCode, message: rawMsg };
+}
+
 function mapBackupError(err: unknown, isAr: boolean): string {
-  const msg = err instanceof Error ? err.message : String(err);
-  if (msg.includes('backup/invalid-contact')) {
+  console.error('[Moamen Backup Error]', err);
+  const { code, message } = parseBackupErrorDetails(err);
+  const codeLower = code.toLowerCase();
+  const msgLower = message.toLowerCase();
+
+  if (
+    codeLower === 'auth/popup-closed-by-user' ||
+    codeLower === 'auth/cancelled-popup-request' ||
+    codeLower === 'auth/user-cancelled' ||
+    msgLower.includes('getcredentialcancellationexception') ||
+    msgLower.includes('popup-closed-by-user') ||
+    msgLower.includes('canceled') ||
+    msgLower.includes('cancelled')
+  ) {
     return isAr
-      ? 'يرجى إدخال رقم هاتف صحيح أو بريد إلكتروني صحيح.'
-      : 'Please enter a valid phone number or email address.';
+      ? 'تم إلغاء تسجيل الدخول بحساب Google.'
+      : 'Google sign-in was cancelled.';
   }
-  if (msg.includes('backup/invalid-pin')) {
+
+  if (codeLower === 'auth/not-signed-in' || msgLower.includes('auth/not-signed-in')) {
     return isAr
-      ? 'يرجى إدخال رمز سري للنسخ الاحتياطي (من 4 إلى 32 رقم أو حرف).'
-      : 'Please enter a secret backup PIN (4 to 32 digits or characters).';
+      ? 'يرجى تسجيل الدخول بحساب Google أولاً.'
+      : 'Please sign in with Google first.';
   }
-  if (msg.includes('Missing or insufficient permissions') || msg.includes('permission-denied')) {
+
+  if (
+    codeLower === 'permission-denied' ||
+    codeLower === 'firestore/permission-denied' ||
+    msgLower.includes('missing or insufficient permissions') ||
+    msgLower.includes('permission-denied')
+  ) {
     return isAr
-      ? 'تعذر الوصول للنسخ الاحتياطي السحابي حالياً. حاول مرة أخرى بعد لحظات.'
-      : 'Could not reach cloud backup permissions right now. Please try again shortly.';
+      ? 'تعذر الوصول للنسخ الاحتياطي السحابي بسبب صلاحيات الحساب. تأكد من تسجيل الدخول وحاول مجدداً.'
+      : 'Cloud backup permission denied. Please make sure you are signed in and try again.';
   }
-  if (msg.includes('network') || msg.includes('offline') || msg.includes('unavailable')) {
+
+  if (
+    codeLower === 'unavailable' ||
+    codeLower === 'firestore/unavailable' ||
+    codeLower === 'auth/network-request-failed' ||
+    msgLower.includes('auth/network-request-failed') ||
+    msgLower.includes('network-request-failed') ||
+    msgLower.includes('failed to fetch') ||
+    msgLower.includes('networkerror') ||
+    msgLower.includes('net::err_') ||
+    msgLower.includes('could not reach cloud firestore backend') ||
+    msgLower.includes('client is offline') ||
+    msgLower.includes('timeout')
+  ) {
     return isAr
       ? 'تعذر الاتصال بالإنترنت. تأكد من الشبكة وحاول مجدداً.'
-      : 'Network error. Please check your connection and try again.';
+      : 'Unable to connect to the internet. Please check your network and try again.';
   }
+
+  const detailCode = code || (msgLower.includes('auth/') ? message.match(/auth\/[a-z0-9-]+/i)?.[0] : '');
+  if (detailCode) {
+    return isAr
+      ? `حدث خطأ أثناء النسخ الاحتياطي أو تسجيل الدخول (${detailCode}). حاول مرة أخرى.`
+      : `Backup or sign-in failed (${detailCode}). Please try again.`;
+  }
+
   return isAr
     ? 'حدث خطأ أثناء حفظ النسخة الاحتياطية. حاول مرة أخرى.'
     : 'Something went wrong while syncing backup. Please try again.';
@@ -237,8 +298,7 @@ function mapBackupError(err: unknown, isAr: boolean): string {
 
 export function SettingsModal({
   isOpen,
-  backupContact,
-  backupPinProtected,
+  backupUser,
   autoBackupEnabled,
   lastBackupAt,
   backupBusy,
@@ -252,12 +312,13 @@ export function SettingsModal({
   effectiveAppIconId,
   onClose,
   onUpdateProfile,
-  onSaveBackupContact,
+  onSignInWithGoogle,
+  onSwitchGoogleAccount,
   onToggleAutoBackup,
   onBackupNow,
   onRestoreFromCloud,
   onRestoreJsonFile,
-  onDisconnectBackupContact,
+  onSignOutGoogle,
 }: SettingsModalProps) {
   const isAr = lang === 'ar';
   const t = STRINGS[lang];
@@ -286,12 +347,8 @@ export function SettingsModal({
   const [appIconCategory, setAppIconCategory] = useState<'all' | AppIconCategory>('all');
   const [editingWalletIconType, setEditingWalletIconType] = useState<BuiltinWalletType>('instapay');
 
-  // PIN-protected Email or Phone Number Backup state (no login required)
-  const [contactInput, setContactInput] = useState(backupContact || '');
-  const [pinInput, setPinInput] = useState('');
-  const [showPin, setShowPin] = useState(false);
-  const [editingContact, setEditingContact] = useState(false);
-  const [savingContact, setSavingContact] = useState(false);
+  // Google Sign-In Backup state
+  const [authBusy, setAuthBusy] = useState(false);
   const [backupError, setBackupError] = useState<string | null>(null);
 
   // Folder navigation state (null = folder list home) & phone notifications state
@@ -315,15 +372,8 @@ export function SettingsModal({
   }, [profile.displayName, profile.statusLabel]);
 
   useEffect(() => {
-    setContactInput(backupContact || '');
-    if (backupContact) setEditingContact(false);
-  }, [backupContact]);
-
-  useEffect(() => {
     if (!isOpen) {
       stopNotificationTonePreview();
-      setPinInput('');
-      setShowPin(false);
       return;
     }
     setOpenFolder(null);
@@ -632,8 +682,8 @@ export function SettingsModal({
       id: 'backup',
       titleAr: 'النسخ الاحتياطي والملفات',
       titleEn: 'Backup & Files',
-      summaryAr: backupContact ? backupContact : 'إضافة رقم هاتف أو بريد · تصدير واسترجاع',
-      summaryEn: backupContact ? backupContact : 'Add phone or email · Export & restore',
+      summaryAr: backupUser?.email || backupUser?.displayName || 'تسجيل الدخول بحساب Google · تصدير واسترجاع',
+      summaryEn: backupUser?.email || backupUser?.displayName || 'Google Sign-In · Export & restore',
       iconBg: 'bg-indigo-500/12 dark:bg-indigo-400/15',
       iconColor: 'text-indigo-600 dark:text-indigo-400',
       icon: <Cloud className="w-4 h-4" />,
@@ -667,28 +717,62 @@ export function SettingsModal({
     e.target.value = '';
   }
 
-  async function handleSaveBackupContactSubmit() {
-    setSavingContact(true);
+  async function handleGoogleSignInClick() {
+    setAuthBusy(true);
     setBackupError(null);
     try {
-      const res = await onSaveBackupContact(contactInput, pinInput);
-      setContactInput(res.contact);
-      setPinInput('');
-      setShowPin(false);
-      setEditingContact(false);
+      const res = await onSignInWithGoogle();
+      if (!res) return;
+      const accountLabel = res.email || '';
       showToast(
         res.restored
           ? isAr
-            ? `تمت استعادة النسخة الاحتياطية المحمية لـ ${res.contact}`
-            : `Protected backup restored for ${res.contact}`
+            ? `تمت استعادة النسخة الاحتياطية لـ ${accountLabel}`
+            : `Backup restored for ${accountLabel}`
           : isAr
-          ? `تم تفعيل النسخ الاحتياطي المحمي برمز سري لـ ${res.contact}`
-          : `PIN-protected backup saved for ${res.contact}`
+          ? `تم تسجيل الدخول وتفعيل النسخ الاحتياطي لـ ${accountLabel}`
+          : `Signed in & backup enabled for ${accountLabel}`
       );
     } catch (err) {
       setBackupError(mapBackupError(err, isAr));
     } finally {
-      setSavingContact(false);
+      setAuthBusy(false);
+    }
+  }
+
+  async function handleSwitchGoogleAccountClick() {
+    setAuthBusy(true);
+    setBackupError(null);
+    try {
+      const res = await onSwitchGoogleAccount();
+      if (!res) return;
+      const accountLabel = res.email || '';
+      showToast(
+        res.restored
+          ? isAr
+            ? `تم التبديل واستعادة النسخة لـ ${accountLabel}`
+            : `Switched account & restored backup for ${accountLabel}`
+          : isAr
+          ? `تم تغيير الحساب إلى ${accountLabel}`
+          : `Switched Google account to ${accountLabel}`
+      );
+    } catch (err) {
+      setBackupError(mapBackupError(err, isAr));
+    } finally {
+      setAuthBusy(false);
+    }
+  }
+
+  async function handleGoogleSignOutClick() {
+    setAuthBusy(true);
+    setBackupError(null);
+    try {
+      await onSignOutGoogle();
+      showToast(isAr ? 'تم تسجيل الخروج من حساب النسخ الاحتياطي' : 'Signed out of Google backup');
+    } catch (err) {
+      setBackupError(mapBackupError(err, isAr));
+    } finally {
+      setAuthBusy(false);
     }
   }
 
@@ -725,8 +809,8 @@ export function SettingsModal({
       } else {
         setBackupError(
           isAr
-            ? 'لا توجد نسخة احتياطية محفوظة لهذا الرقم أو البريد حتى الآن.'
-            : 'No saved cloud backup found yet for this phone number or email.'
+            ? 'لا توجد نسخة احتياطية محفوظة لهذا الحساب حتى الآن.'
+            : 'No saved cloud backup found yet for this account.'
         );
       }
     } catch (err) {
@@ -3042,7 +3126,7 @@ export function SettingsModal({
           </section>
           )}
 
-          {/* Folder 6: Direct Email or Phone Number Backup ONLY (No Login, No Password) + Local Files */}
+          {/* Folder 6: Google Sign-In Cloud Backup + Local Files */}
           {openFolder === 'backup' && (
           <section className="space-y-3">
 
@@ -3055,81 +3139,52 @@ export function SettingsModal({
               </div>
             )}
 
-            {backupContact && !editingContact ? (
+            {backupUser ? (
               <div className="space-y-3">
-                <div className="bg-emerald-50/70 dark:bg-emerald-950/40 border border-emerald-200/80 dark:border-emerald-900 rounded-2xl p-3.5 flex items-center gap-3">
-                  <CloudCheck className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5 flex-wrap">
+                <div className="bg-emerald-50/70 dark:bg-emerald-950/40 border border-emerald-200/80 dark:border-emerald-900 rounded-2xl p-3.5 space-y-2.5">
+                  <div className="flex items-center gap-3">
+                    <CloudCheck className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                    <div className="min-w-0 flex-1">
                       <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                        {isAr ? 'النسخ الاحتياطي مفعّل على:' : 'Cloud Backup Active For:'}
+                        {isAr ? 'النسخ الاحتياطي مفعّل على حساب Google:' : 'Google Cloud Backup Active For:'}
                       </p>
-                      {backupPinProtected && (
-                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-emerald-600/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold">
-                          <ShieldCheck className="w-3 h-3" />
-                          <span>{isAr ? 'محمي برمز سري' : 'PIN Locked'}</span>
-                        </span>
-                      )}
-                    </div>
-                    <p
-                      className="text-xs font-bold text-slate-700 dark:text-slate-200 truncate mt-0.5 flex items-center gap-1.5"
-                      dir="ltr"
-                    >
-                      {backupContact.includes('@') ? (
+                      <p
+                        className="text-xs font-bold text-slate-700 dark:text-slate-200 truncate mt-0.5 flex items-center gap-1.5"
+                        dir="ltr"
+                      >
                         <Mail className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                      ) : (
-                        <Phone className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                        <span className="truncate">{backupUser.email || backupUser.displayName || backupUser.uid}</span>
+                      </p>
+                      {formattedLastBackup && (
+                        <p className="text-[10px] text-emerald-700 dark:text-emerald-300 mt-0.5">
+                          {isAr ? `آخر نسخة احتياطية: ${formattedLastBackup}` : `Last backup: ${formattedLastBackup}`}
+                        </p>
                       )}
-                      <span className="truncate">{backupContact}</span>
-                    </p>
-                    {formattedLastBackup && (
-                      <p className="text-[10px] text-emerald-700 dark:text-emerald-300 mt-0.5">
-                        {isAr ? `آخر نسخة احتياطية: ${formattedLastBackup}` : `Last backup: ${formattedLastBackup}`}
-                      </p>
-                    )}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setContactInput(backupContact);
-                      setPinInput('');
-                      setShowPin(false);
-                      setEditingContact(true);
-                      setBackupError(null);
-                    }}
-                    className="px-2.5 py-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 bg-white/80 dark:bg-slate-900/70 border border-emerald-200 dark:border-emerald-800 rounded-lg cursor-pointer shrink-0"
-                  >
-                    {isAr ? 'تغيير' : 'Change'}
-                  </button>
-                </div>
-
-                {!backupPinProtected && (
-                  <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-2xl p-3 flex items-center justify-between gap-2.5">
-                    <div className="min-w-0">
-                      <p className="text-xs font-bold text-amber-900 dark:text-amber-200">
-                        {isAr ? 'أضف رمزاً سرياً لحماية نسختك' : 'Add a Secret PIN to Lock Your Backup'}
-                      </p>
-                      <p className="text-[11px] text-amber-700 dark:text-amber-300 mt-0.5 leading-snug">
-                        {isAr
-                          ? 'حتى لا يتمكن أي شخص يعرف رقم هاتفك من استعادة بياناتك.'
-                          : 'Prevents anyone who knows your phone number from restoring your data.'}
-                      </p>
                     </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2 pt-1">
                     <button
                       type="button"
-                      onClick={() => {
-                        setContactInput(backupContact);
-                        setPinInput('');
-                        setShowPin(false);
-                        setEditingContact(true);
-                        setBackupError(null);
-                      }}
-                      className="px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold shrink-0 cursor-pointer"
+                      disabled={authBusy || backupBusy}
+                      onClick={handleSwitchGoogleAccountClick}
+                      className="min-h-[38px] px-2.5 py-1.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 bg-white/90 dark:bg-slate-900/70 border border-emerald-200 dark:border-emerald-800 rounded-xl flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
                     >
-                      {isAr ? 'تأمين الآن' : 'Lock Now'}
+                      <RefreshCw className="w-3.5 h-3.5 shrink-0" />
+                      <span>{isAr ? 'تغيير الحساب' : 'Change account'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={authBusy || backupBusy}
+                      onClick={handleGoogleSignOutClick}
+                      className="min-h-[38px] px-2.5 py-1.5 text-[11px] font-semibold text-red-600 dark:text-red-400 bg-white/90 dark:bg-slate-900/70 border border-red-200 dark:border-red-900/70 rounded-xl flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      <LogOut className="w-3.5 h-3.5 shrink-0" />
+                      <span>{isAr ? 'تسجيل الخروج' : 'Sign out'}</span>
                     </button>
                   </div>
-                )}
+                </div>
 
                 {/* Automatic Backup Toggle */}
                 <div className="flex items-center justify-between gap-3 bg-slate-50 dark:bg-slate-800/70 rounded-2xl p-3.5">
@@ -3139,8 +3194,8 @@ export function SettingsModal({
                     </p>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                       {isAr
-                        ? 'حفظ نسخة احتياطية تلقائياً فور أي تعديل بدون تسجيل دخول'
-                        : 'Automatically save backups whenever you make changes'}
+                        ? 'حفظ نسخة احتياطية تلقائياً في حساب Google فور أي تعديل'
+                        : 'Automatically save backups to your Google account whenever you make changes'}
                     </p>
                   </div>
                   <button
@@ -3159,7 +3214,7 @@ export function SettingsModal({
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
-                    disabled={backupBusy}
+                    disabled={backupBusy || authBusy}
                     onClick={handleManualBackup}
                     className={`min-h-[44px] px-3 text-xs font-semibold text-white ${theme.accentBg} ${theme.accentBgHover} disabled:opacity-60 rounded-xl flex items-center justify-center gap-2 cursor-pointer`}
                   >
@@ -3183,7 +3238,7 @@ export function SettingsModal({
 
                   <button
                     type="button"
-                    disabled={backupBusy}
+                    disabled={backupBusy || authBusy}
                     onClick={handleCloudRestore}
                     className="min-h-[44px] px-3 text-xs font-semibold text-slate-800 dark:text-slate-100 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 disabled:opacity-60 rounded-xl flex items-center justify-center gap-2 cursor-pointer"
                   >
@@ -3210,112 +3265,38 @@ export function SettingsModal({
                   />
                   <div className="space-y-0.5 flex-1">
                     <p className="text-xs font-semibold text-slate-900 dark:text-white">
-                      {isAr
-                        ? 'نسخ احتياطي محمي برقم الهاتف + رمز سري'
-                        : 'PIN-Protected Cloud Backup'}
+                      {isAr ? 'النسخ الاحتياطي السحابي عبر Google' : 'Google Cloud Backup'}
                     </p>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
                       {isAr
-                        ? 'أدخل رقم هاتفك أو بريدك الإلكتروني مع رمز سري تختاره أنت (4 أرقام أو أحرف على الأقل). لا يمكن لأي شخص استعادة بياناتك بدون معرفة الاثنين معاً.'
-                        : 'Enter your phone number or email plus a secret backup PIN (at least 4 digits/chars). Nobody can restore your data without knowing both.'}
+                        ? 'سجّل الدخول بحساب Google لحفظ بياناتك واستعادتها بأمان على أي جهاز.'
+                        : 'Sign in with your Google account to securely save and restore your backup on any device.'}
                     </p>
                   </div>
                 </div>
 
-                <div className="space-y-2.5">
-                  <input
-                    type="text"
-                    name="backup-vault-contact"
-                    autoComplete="off"
-                    autoCorrect="off"
-                    autoCapitalize="off"
-                    spellCheck={false}
-                    inputMode="email"
-                    dir="ltr"
-                    value={contactInput}
-                    onChange={(e) => setContactInput(e.target.value)}
-                    placeholder={
-                      isAr ? 'أدخل رقم الهاتف أو البريد الإلكتروني' : 'Enter phone number or email'
-                    }
-                    className="w-full h-11 px-3.5 text-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white"
-                  />
-
-                  <div className="relative">
-                    <Lock className="w-4 h-4 text-slate-400 absolute top-1/2 -translate-y-1/2 left-3.5 pointer-events-none" />
-                    <input
-                      type={showPin ? 'text' : 'password'}
-                      name="backup-vault-pin"
-                      autoComplete="new-password"
-                      autoCorrect="off"
-                      autoCapitalize="off"
-                      spellCheck={false}
-                      dir="ltr"
-                      maxLength={32}
-                      value={pinInput}
-                      onChange={(e) => setPinInput(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (
-                          e.key === 'Enter' &&
-                          contactInput.trim() &&
-                          pinInput.trim().length >= 4 &&
-                          !savingContact &&
-                          !backupBusy
-                        ) {
-                          handleSaveBackupContactSubmit();
-                        }
-                      }}
-                      placeholder={
-                        isAr ? 'الرمز السري للنسخ الاحتياطي (4 أرقام أو أكثر)' : 'Secret Backup PIN (4+ digits/chars)'
-                      }
-                      className="w-full h-11 pl-10 pr-11 text-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white"
+                <button
+                  type="button"
+                  disabled={authBusy || backupBusy}
+                  onClick={handleGoogleSignInClick}
+                  className={`w-full h-11 px-4 text-xs font-bold text-white ${theme.accentBg} ${theme.accentBgHover} disabled:opacity-50 rounded-xl flex items-center justify-center gap-2 cursor-pointer transition-colors`}
+                >
+                  <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                    <path
+                      fill="currentColor"
+                      d="M21.35 11.1h-9.17v2.73h6.51c-.33 3.81-3.5 5.44-6.5 5.44C8.36 19.27 5 16.25 5 12c0-4.1 3.2-7.27 7.2-7.27 3.09 0 4.9 1.97 4.9 1.97L19 4.72S16.56 2 12.1 2C6.42 2 2.03 6.8 2.03 12c0 5.05 4.13 10 10.22 10 5.35 0 9.25-3.67 9.25-9.09 0-1.15-.15-1.81-.15-1.81Z"
                     />
-                    <button
-                      type="button"
-                      onClick={() => setShowPin((v) => !v)}
-                      aria-label={showPin ? (isAr ? 'إخفاء الرمز' : 'Hide PIN') : isAr ? 'إظهار الرمز' : 'Show PIN'}
-                      className="absolute top-1/2 -translate-y-1/2 right-2 w-8 h-8 flex items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                    >
-                      {showPin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
-                  </div>
-
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      disabled={
-                        savingContact ||
-                        backupBusy ||
-                        !contactInput.trim() ||
-                        pinInput.trim().length < 4
-                      }
-                      onClick={handleSaveBackupContactSubmit}
-                      className={`flex-1 h-11 px-4 text-xs font-bold text-white ${theme.accentBg} ${theme.accentBgHover} disabled:opacity-50 rounded-xl cursor-pointer transition-colors`}
-                    >
-                      {savingContact || backupBusy
-                        ? isAr
-                          ? 'جاري تأمين وحفظ النسخة...'
-                          : 'Securing & Saving Backup...'
-                        : isAr
-                        ? 'حفظ وتفعيل النسخ المحمي'
-                        : 'Save & Lock Backup'}
-                    </button>
-                    {editingContact && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEditingContact(false);
-                          setContactInput(backupContact || '');
-                          setPinInput('');
-                          setShowPin(false);
-                          setBackupError(null);
-                        }}
-                        className="h-11 px-3.5 text-xs font-semibold text-slate-600 dark:text-slate-300 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl cursor-pointer"
-                      >
-                        {isAr ? 'إلغاء' : 'Cancel'}
-                      </button>
-                    )}
-                  </div>
-                </div>
+                  </svg>
+                  <span>
+                    {authBusy || backupBusy
+                      ? isAr
+                        ? 'جاري تسجيل الدخول...'
+                        : 'Signing in...'
+                      : isAr
+                      ? 'تسجيل الدخول بحساب Google'
+                      : 'Sign in with Google'}
+                  </span>
+                </button>
               </div>
             )}
 
@@ -3383,25 +3364,10 @@ export function SettingsModal({
           </section>
           )}
 
-          {/* Remove Backup Contact & PWA Install */}
+          {/* PWA Install */}
           {openFolder === 'backup' && (
           <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
             <PWAInstallButton lang={lang} theme={theme} />
-            {backupContact && (
-              <button
-                type="button"
-                onClick={() => {
-                  onDisconnectBackupContact();
-                  setContactInput('');
-                  setEditingContact(false);
-                  showToast(isAr ? 'تم إيقاف النسخ الاحتياطي السحابي' : 'Cloud backup removed');
-                }}
-                className="w-full h-11 text-xs font-semibold text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/40 hover:bg-red-100 rounded-2xl flex items-center justify-center gap-2 cursor-pointer"
-              >
-                <Trash2 className="w-4 h-4" />
-                <span>{isAr ? 'إزالة رقم / بريد النسخ الاحتياطي' : 'Remove Backup Phone / Email'}</span>
-              </button>
-            )}
           </div>
           )}
         </div>

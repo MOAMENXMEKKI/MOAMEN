@@ -3,6 +3,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
   query,
   serverTimestamp,
@@ -1329,238 +1330,7 @@ export function parseBackupJSONToState(
   };
 }
 
-// --- Direct Email / Phone Number Backup Vault (No Login, No Password, Backups Only) ---
-
-const ARABIC_DIGITS_MAP: Record<string, string> = {
-  '٠': '0',
-  '١': '1',
-  '٢': '2',
-  '٣': '3',
-  '٤': '4',
-  '٥': '5',
-  '٦': '6',
-  '٧': '7',
-  '٨': '8',
-  '٩': '9',
-  '۰': '0',
-  '۱': '1',
-  '۲': '2',
-  '۳': '3',
-  '۴': '4',
-  '۵': '5',
-  '۶': '6',
-  '۷': '7',
-  '۸': '8',
-  '۹': '9',
-};
-
-function convertArabicDigits(input: string): string {
-  return input.replace(/[٠-٩۰-۹]/g, (ch) => ARABIC_DIGITS_MAP[ch] ?? ch);
-}
-
-export interface NormalizedBackupContact {
-  display: string;
-  canonical: string;
-  kind: 'email' | 'phone';
-}
-
-/** Validates and normalizes an email address or phone number for backup-only vault keying. */
-export function normalizeBackupContact(rawInput: string): NormalizedBackupContact {
-  const cleaned = convertArabicDigits(rawInput || '').trim();
-  if (!cleaned) {
-    throw new Error('backup/empty-contact');
-  }
-
-  if (cleaned.includes('@')) {
-    const email = cleaned.toLowerCase();
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email) || email.length > 120) {
-      throw new Error('backup/invalid-contact');
-    }
-    return {
-      display: email,
-      canonical: `email:${email}`,
-      kind: 'email',
-    };
-  }
-
-  // Phone number mode: keep digits only (strip spaces, hyphens, parentheses, leading +)
-  const digits = cleaned.replace(/[\s\-().+]/g, '');
-  if (!/^\d{7,16}$/.test(digits)) {
-    throw new Error('backup/invalid-contact');
-  }
-
-  return {
-    display: digits,
-    canonical: `phone:${digits}`,
-    kind: 'phone',
-  };
-}
-
-/** Validates and normalizes the user's secret backup PIN/passcode (4–32 characters). */
-export function normalizeBackupPin(rawPin: string): string {
-  const cleaned = convertArabicDigits(rawPin || '').trim();
-  if (cleaned.length < 4 || cleaned.length > 32) {
-    throw new Error('backup/invalid-pin');
-  }
-  return cleaned;
-}
-
-/** Pure-JS SHA-256 fallback for environments where Web Crypto subtle API is unavailable. */
-function sha256FallbackHex(message: string): string {
-  const bytes = new TextEncoder().encode(message);
-  const K = [
-    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
-    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
-    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
-    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
-    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
-    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
-    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
-  ];
-  let h0 = 0x6a09e667;
-  let h1 = 0xbb67ae85;
-  let h2 = 0x3c6ef372;
-  let h3 = 0xa54ff53a;
-  let h4 = 0x510e527f;
-  let h5 = 0x9b05688c;
-  let h6 = 0x1f83d9ab;
-  let h7 = 0x5be0cd19;
-
-  const bitLen = bytes.length * 8;
-  const paddedLen = Math.ceil((bytes.length + 9) / 64) * 64;
-  const padded = new Uint8Array(paddedLen);
-  padded.set(bytes);
-  padded[bytes.length] = 0x80;
-  const view = new DataView(padded.buffer);
-  view.setUint32(paddedLen - 8, Math.floor(bitLen / 0x100000000), false);
-  view.setUint32(paddedLen - 4, bitLen >>> 0, false);
-
-  const w = new Uint32Array(64);
-  const rotr = (n: number, x: number) => (x >>> n) | (x << (32 - n));
-
-  for (let offset = 0; offset < paddedLen; offset += 64) {
-    for (let i = 0; i < 16; i++) {
-      w[i] = view.getUint32(offset + i * 4, false);
-    }
-    for (let i = 16; i < 64; i++) {
-      const s0 = rotr(7, w[i - 15]) ^ rotr(18, w[i - 15]) ^ (w[i - 15] >>> 3);
-      const s1 = rotr(17, w[i - 2]) ^ rotr(19, w[i - 2]) ^ (w[i - 2] >>> 10);
-      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
-    }
-
-    let a = h0;
-    let b = h1;
-    let c = h2;
-    let d = h3;
-    let e = h4;
-    let f = h5;
-    let g = h6;
-    let h = h7;
-
-    for (let i = 0; i < 64; i++) {
-      const S1 = rotr(6, e) ^ rotr(11, e) ^ rotr(25, e);
-      const ch = (e & f) ^ (~e & g);
-      const temp1 = (h + S1 + ch + K[i] + w[i]) >>> 0;
-      const S0 = rotr(2, a) ^ rotr(13, a) ^ rotr(22, a);
-      const maj = (a & b) ^ (a & c) ^ (b & c);
-      const temp2 = (S0 + maj) >>> 0;
-
-      h = g;
-      g = f;
-      f = e;
-      e = (d + temp1) >>> 0;
-      d = c;
-      c = b;
-      b = a;
-      a = (temp1 + temp2) >>> 0;
-    }
-
-    h0 = (h0 + a) >>> 0;
-    h1 = (h1 + b) >>> 0;
-    h2 = (h2 + c) >>> 0;
-    h3 = (h3 + d) >>> 0;
-    h4 = (h4 + e) >>> 0;
-    h5 = (h5 + f) >>> 0;
-    h6 = (h6 + g) >>> 0;
-    h7 = (h7 + h) >>> 0;
-  }
-
-  return [h0, h1, h2, h3, h4, h5, h6, h7]
-    .map((v) => v.toString(16).padStart(8, '0'))
-    .join('');
-}
-
-/** Derives a legacy 64-char SHA-256 vault ID from contact only (used only for backward-compat devices without a PIN yet). */
-export async function deriveBackupVaultId(rawContact: string): Promise<string> {
-  const { canonical } = normalizeBackupContact(rawContact);
-  const input = `moamen-backup-v1:${canonical}`;
-  try {
-    if (typeof crypto !== 'undefined' && crypto.subtle && typeof crypto.subtle.digest === 'function') {
-      const data = new TextEncoder().encode(input);
-      const buf = await crypto.subtle.digest('SHA-256', data);
-      return Array.from(new Uint8Array(buf))
-        .map((b) => b.toString(16).padStart(2, '0'))
-        .join('');
-    }
-  } catch {
-    // Fallback to pure JS SHA-256
-  }
-  return sha256FallbackHex(input);
-}
-
-/**
- * Derives a hardened 64-char lowercase hex vault ID using PBKDF2-SHA256 (100,000 iterations)
- * combining BOTH the normalized phone/email AND the user's secret backup PIN.
- * Anyone who knows only the phone number cannot derive this vault ID or access the backup.
- */
-export async function derivePinProtectedVaultId(
-  rawContact: string,
-  rawPin: string
-): Promise<string> {
-  const { canonical } = normalizeBackupContact(rawContact);
-  const pin = normalizeBackupPin(rawPin);
-  const saltText = `moamen-backup-v2:${canonical}`;
-
-  try {
-    if (
-      typeof crypto !== 'undefined' &&
-      crypto.subtle &&
-      typeof crypto.subtle.importKey === 'function' &&
-      typeof crypto.subtle.deriveBits === 'function'
-    ) {
-      const enc = new TextEncoder();
-      const baseKey = await crypto.subtle.importKey(
-        'raw',
-        enc.encode(pin),
-        'PBKDF2',
-        false,
-        ['deriveBits']
-      );
-      const bits = await crypto.subtle.deriveBits(
-        {
-          name: 'PBKDF2',
-          salt: enc.encode(saltText),
-          iterations: 100000,
-          hash: 'SHA-256',
-        },
-        baseKey,
-        256
-      );
-      return Array.from(new Uint8Array(bits))
-        .map((b) => b.toString(16).padStart(2, '0'))
-        .join('');
-    }
-  } catch {
-    // Fallback below if Web Crypto PBKDF2 is unavailable
-  }
-
-  let acc = sha256FallbackHex(`${saltText}:${pin}`);
-  for (let i = 0; i < 4096; i++) {
-    acc = sha256FallbackHex(`${acc}:${saltText}:${pin}`);
-  }
-  return acc;
-}
+// --- Authenticated User Cloud Backup (users/{uid}/backups/latest) ---
 
 function buildSanitizedVaultFields(state: LocalAppState) {
   const p = state.profile;
@@ -1694,46 +1464,36 @@ function buildSanitizedVaultFields(state: LocalAppState) {
   };
 }
 
-/** Saves the current local app state into Firestore /backupVaults/{vaultId} (zero raw PII or PIN stored). */
-export async function pushBackupVaultToCloud(
-  vaultKeyOrContact: string,
-  state: LocalAppState,
-  isPreDerivedKey = false
+/** Saves the current local app state into Firestore users/{uid}/backups/latest. */
+export async function pushUserBackupToCloud(
+  uid: string,
+  state: LocalAppState
 ): Promise<void> {
-  const vaultId =
-    isPreDerivedKey && /^[a-f0-9]{64}$/.test(vaultKeyOrContact)
-      ? vaultKeyOrContact
-      : await deriveBackupVaultId(vaultKeyOrContact);
-  const path = `backupVaults/${vaultId}`;
-  const ref = doc(db, 'backupVaults', vaultId);
+  if (!uid) {
+    throw new Error('auth/not-signed-in');
+  }
+  const path = `users/${uid}/backups/latest`;
+  const ref = doc(db, 'users', uid, 'backups', 'latest');
   const fields = buildSanitizedVaultFields(state);
 
   try {
-    const snap = await getDoc(ref);
-    if (snap.exists()) {
-      await updateDoc(ref, {
-        ...fields,
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      await setDoc(ref, {
-        vaultId,
+    await setDoc(
+      ref,
+      {
+        uid,
         version: 2,
         ...fields,
-        createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
-      });
-    }
+      },
+      { merge: true }
+    );
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);
   }
 }
 
-/** Pulls an existing cloud backup snapshot from Firestore /backupVaults/{vaultId}. */
-export async function pullBackupVaultFromCloud(
-  vaultKeyOrContact: string,
-  isPreDerivedKey = false
-): Promise<{
+/** Pulls an existing cloud backup snapshot from Firestore users/{uid}/backups/latest. */
+export async function pullUserBackupFromCloud(uid: string): Promise<{
   hasCloudData: boolean;
   profile?: UserProfile;
   debts: DebtRecord[];
@@ -1742,15 +1502,14 @@ export async function pullBackupVaultFromCloud(
   wallets: WalletRecord[];
   walletTxs: WalletTransaction[];
 }> {
-  const vaultId =
-    isPreDerivedKey && /^[a-f0-9]{64}$/.test(vaultKeyOrContact)
-      ? vaultKeyOrContact
-      : await deriveBackupVaultId(vaultKeyOrContact);
-  const path = `backupVaults/${vaultId}`;
-  const ref = doc(db, 'backupVaults', vaultId);
+  if (!uid) {
+    throw new Error('auth/not-signed-in');
+  }
+  const path = `users/${uid}/backups/latest`;
+  const ref = doc(db, 'users', uid, 'backups', 'latest');
 
   try {
-    const snap = await getDoc(ref);
+    const snap = await getDocFromServer(ref);
     if (!snap.exists()) {
       return {
         hasCloudData: false,

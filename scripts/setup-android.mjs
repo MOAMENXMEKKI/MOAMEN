@@ -204,6 +204,8 @@ if (fs.existsSync(manifestPath)) {
 
   // Ensure Android notification, exact alarm, full-screen alert, battery exemption, boot persistence, wake lock & vibration permissions
   const requiredPermissions = [
+    'android.permission.INTERNET',
+    'android.permission.ACCESS_NETWORK_STATE',
     'android.permission.POST_NOTIFICATIONS',
     'android.permission.SCHEDULE_EXACT_ALARM',
     'android.permission.USE_EXACT_ALARM',
@@ -1430,3 +1432,58 @@ ${aliasRowsJava}
 `;
 fs.writeFileSync(mainActivityPath, mainActivityJava, 'utf8');
 console.log('Configured Android MainActivity, 60/90/120 Hz display modes, WAV tones, and screen-off DueNotificationReceiver.');
+
+// 7. Configure Firebase resources (including default_web_client_id) and enable Google Sign-In SDK
+//    for @capacitor-firebase/authentication in android/variables.gradle.
+function escapeXmlText(value) {
+  return String(value || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+const firebaseConfigPath = path.join(root, 'firebase-applet-config.json');
+if (fs.existsSync(firebaseConfigPath)) {
+  try {
+    const fb = JSON.parse(fs.readFileSync(firebaseConfigPath, 'utf8'));
+    const firebaseValuesPath = path.join(androidRes, 'values', 'firebase_config.xml');
+    fs.mkdirSync(path.dirname(firebaseValuesPath), { recursive: true });
+    const lines = [
+      '<?xml version="1.0" encoding="utf-8"?>',
+      '<resources>',
+    ];
+    if (fb.appId) {
+      lines.push(`    <string name="google_app_id" translatable="false">${escapeXmlText(fb.appId)}</string>`);
+    }
+    if (fb.apiKey) {
+      lines.push(`    <string name="google_api_key" translatable="false">${escapeXmlText(fb.apiKey)}</string>`);
+    }
+    if (fb.projectId) {
+      lines.push(`    <string name="project_id" translatable="false">${escapeXmlText(fb.projectId)}</string>`);
+    }
+    if (fb.messagingSenderId) {
+      lines.push(`    <string name="gcm_defaultSenderId" translatable="false">${escapeXmlText(fb.messagingSenderId)}</string>`);
+    }
+    if (fb.storageBucket) {
+      lines.push(`    <string name="google_storage_bucket" translatable="false">${escapeXmlText(fb.storageBucket)}</string>`);
+    }
+    if (fb.oAuthClientId) {
+      lines.push(`    <string name="default_web_client_id" translatable="false">${escapeXmlText(fb.oAuthClientId)}</string>`);
+    }
+    lines.push('</resources>');
+    fs.writeFileSync(firebaseValuesPath, `${lines.join('\n')}\n`, 'utf8');
+    console.log('Generated android/app/src/main/res/values/firebase_config.xml from firebase-applet-config.json.');
+  } catch (err) {
+    console.warn('Warning: Could not generate firebase_config.xml:', err);
+  }
+}
+
+const variablesGradlePath = path.join(root, 'android', 'variables.gradle');
+if (fs.existsSync(variablesGradlePath)) {
+  let varsGradle = fs.readFileSync(variablesGradlePath, 'utf8');
+  if (!varsGradle.includes('rgcfaIncludeGoogle')) {
+    varsGradle = varsGradle.replace(/ext\s*\{/, 'ext {\n    rgcfaIncludeGoogle = true');
+    fs.writeFileSync(variablesGradlePath, varsGradle, 'utf8');
+    console.log('Enabled rgcfaIncludeGoogle = true in android/variables.gradle.');
+  }
+}
