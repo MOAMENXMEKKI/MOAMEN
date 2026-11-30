@@ -116,7 +116,7 @@ import {
   syncBatteryExemptionCleanup,
 } from '../services/notificationService';
 import { BackupAuthMethod, QueuedBackupRecord } from '../services/backupSecurity';
-import { BackupAuthUser, PhoneOtpSession } from '../firebase';
+import { BackupAuthUser } from '../firebase';
 import { AppIcon } from './AppIcon';
 import { BackupFilesPanel } from './BackupFilesPanel';
 import { PersonAlertBadge } from './PersonAlertBadge';
@@ -181,8 +181,8 @@ interface SettingsModalProps {
   onRememberAuthMethod: (method: BackupAuthMethod) => void;
   onEmailSignIn: (email: string, password: string) => Promise<{ restored: boolean }>;
   onEmailSignUp: (email: string, password: string) => Promise<{ restored: boolean }>;
-  onSendPhoneOtp: (phoneE164: string) => Promise<PhoneOtpSession>;
-  onVerifyPhoneOtp: (session: PhoneOtpSession, otpCode: string) => Promise<{ restored: boolean }>;
+  onPhoneSignIn: (phoneE164: string, password: string) => Promise<{ restored: boolean }>;
+  onPhoneSignUp: (phoneE164: string, password: string) => Promise<{ restored: boolean }>;
   onSignInWithGoogle: () => Promise<{ email: string | null; restored: boolean } | null>;
   onSwitchAccount: () => Promise<void>;
   onSignOut: () => Promise<void>;
@@ -226,8 +226,8 @@ export function SettingsModal({
   onRememberAuthMethod,
   onEmailSignIn,
   onEmailSignUp,
-  onSendPhoneOtp,
-  onVerifyPhoneOtp,
+  onPhoneSignIn,
+  onPhoneSignUp,
   onSignInWithGoogle,
   onSwitchAccount,
   onSignOut,
@@ -3023,8 +3023,8 @@ export function SettingsModal({
               onRememberMethod={onRememberAuthMethod}
               onEmailSignIn={onEmailSignIn}
               onEmailSignUp={onEmailSignUp}
-              onSendPhoneOtp={onSendPhoneOtp}
-              onVerifyPhoneOtp={onVerifyPhoneOtp}
+              onPhoneSignIn={onPhoneSignIn}
+              onPhoneSignUp={onPhoneSignUp}
               onSignInWithGoogle={onSignInWithGoogle}
               onSwitchAccount={onSwitchAccount}
               onSignOut={onSignOut}

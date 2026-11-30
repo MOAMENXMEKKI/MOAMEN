@@ -987,6 +987,7 @@ import android.Manifest;
 import android.app.AlarmManager;
 import android.app.NotificationManager;
 import android.content.ComponentName;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -996,7 +997,9 @@ import android.media.RingtoneManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
 import android.os.PowerManager;
+import android.provider.MediaStore;
 import android.provider.Settings;
 import android.view.Display;
 import android.view.View;
@@ -1012,6 +1015,10 @@ import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.BridgeActivity;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import org.json.JSONObject;
 
 public class MainActivity extends BridgeActivity {
@@ -1395,6 +1402,70 @@ ${aliasRowsJava}
         @JavascriptInterface
         public void clearBatteryStatusNotificationIfExempt() {
             MainActivity.this.clearBatteryStatusNotificationIfExempt();
+        }
+
+        @JavascriptInterface
+        public String saveDocumentFile(String fileName, String content) {
+            JSONObject out = new JSONObject();
+            try {
+                String safeName = (fileName == null || fileName.trim().isEmpty())
+                    ? "hesabaty-backup.json"
+                    : fileName.replaceAll("[\\\\/:*?\"<>|]", "_");
+                byte[] bytes = (content != null ? content : "").getBytes(StandardCharsets.UTF_8);
+
+                File cacheFile = new File(getCacheDir(), safeName);
+                try (FileOutputStream fos = new FileOutputStream(cacheFile)) {
+                    fos.write(bytes);
+                    fos.flush();
+                }
+                String shareUri = Uri.fromFile(cacheFile).toString();
+                String documentsUri = shareUri;
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    ContentValues values = new ContentValues();
+                    values.put(MediaStore.MediaColumns.DISPLAY_NAME, safeName);
+                    values.put(MediaStore.MediaColumns.MIME_TYPE, "application/json");
+                    values.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOCUMENTS + "/Moamen");
+                    values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+
+                    Uri collection = MediaStore.Files.getContentUri("external");
+                    Uri itemUri = getContentResolver().insert(collection, values);
+                    if (itemUri != null) {
+                        try (OutputStream os = getContentResolver().openOutputStream(itemUri)) {
+                            if (os != null) {
+                                os.write(bytes);
+                                os.flush();
+                            }
+                        }
+                        values.clear();
+                        values.put(MediaStore.MediaColumns.IS_PENDING, 0);
+                        getContentResolver().update(itemUri, values, null, null);
+                        documentsUri = itemUri.toString();
+                    }
+                } else {
+                    File docsDir = getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS);
+                    if (docsDir != null) {
+                        if (!docsDir.exists()) docsDir.mkdirs();
+                        File docFile = new File(docsDir, safeName);
+                        try (FileOutputStream fos = new FileOutputStream(docFile)) {
+                            fos.write(bytes);
+                            fos.flush();
+                        }
+                        documentsUri = Uri.fromFile(docFile).toString();
+                    }
+                }
+
+                out.put("ok", true);
+                out.put("documentsUri", documentsUri);
+                out.put("shareUri", shareUri);
+            } catch (Exception e) {
+                try {
+                    out.put("ok", false);
+                    out.put("error", e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName());
+                } catch (Exception ignored) {
+                }
+            }
+            return out.toString();
         }
 
         @JavascriptInterface

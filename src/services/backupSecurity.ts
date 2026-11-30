@@ -72,6 +72,28 @@ export function validatePasswordInput(raw: string): ValidationResult {
   return { ok: true, value: pwd };
 }
 
+export function validatePhonePasswordInput(raw: string): ValidationResult {
+  const pwd = normalizeDigits(String(raw ?? ''));
+  if (!pwd.trim()) {
+    return { ok: false, error: 'الرجاء كتابة كلمة المرور أو الكود' };
+  }
+  if (pwd.length < 6) {
+    return { ok: false, error: 'الكود أو كلمة المرور يجب أن يكون 6 أحرف أو أرقام على الأقل' };
+  }
+  return { ok: true, value: pwd };
+}
+
+export function phoneNumberToAuthEmail(phoneE164: string): string {
+  const digits = String(phoneE164 ?? '').replace(/\D/g, '');
+  return `phone.${digits}@phone.moamen.app`;
+}
+
+export function extractPhoneFromAuthEmail(email: string | null | undefined): string | null {
+  if (!email) return null;
+  const match = email.trim().match(/^phone\.(\d{8,15})@phone\.moamen\.app$/i);
+  return match ? `+${match[1]}` : null;
+}
+
 export function normalizeAndValidatePhone(raw: string): ValidationResult {
   const trimmed = normalizeDigits(String(raw ?? '')).trim();
   if (!trimmed) {
@@ -272,12 +294,44 @@ export function mapBackupError(err: unknown, isAr = true): string {
   }
 
   if (
+    codeLower === 'auth/billing-not-enabled' ||
+    msgLower.includes('billing_not_enabled') ||
+    msgLower.includes('not allowed to use phone auth')
+  ) {
+    return isAr
+      ? `رسائل SMS للهاتف تتطلب تفعيل خطة Blaze في Firebase أو إضافة رقم اختبار (${displayCode})`
+      : `Phone SMS requires Firebase Blaze plan or test phone numbers (${displayCode})`;
+  }
+
+  if (
+    codeLower === 'auth/sms-region-restricted' ||
+    msgLower.includes('sms unable to be sent until this region') ||
+    (msgLower.includes('region') && msgLower.includes('sms'))
+  ) {
+    return isAr
+      ? `إرسال SMS لمصر (+20) مغلق في Firebase: فعّله من Authentication ← Settings ← SMS region policy (${displayCode})`
+      : `SMS sending to this region is restricted in Firebase settings (${displayCode})`;
+  }
+
+  if (codeLower === 'auth/quota-exceeded' || msgLower.includes('quota')) {
+    return isAr
+      ? `تم تجاوز حد رسائل SMS اليومي في Firebase (${displayCode})`
+      : `Firebase SMS quota exceeded (${displayCode})`;
+  }
+
+  if (
     codeLower === 'auth/phone-verification-failed' ||
     msgLower.includes('phone-verification-failed')
   ) {
+    const cleanReason = message.replace(/\s+/g, ' ').trim().slice(0, 120);
+    if (cleanReason && cleanReason.toLowerCase() !== 'phone verification failed') {
+      return isAr
+        ? `تعذر التحقق من الهاتف: ${cleanReason} (${displayCode})`
+        : `Phone verification failed: ${cleanReason} (${displayCode})`;
+    }
     return isAr
-      ? `تعذر التحقق من الهاتف: تحقق من تفعيل Phone و SHA-1 و SHA-256 (${displayCode})`
-      : `Phone verification failed: check Phone Auth and SHA-1/SHA-256 (${displayCode})`;
+      ? `تعذر التحقق من الهاتف: تحقق من تفعيل Phone و SHA-256 و Play Integrity (${displayCode})`
+      : `Phone verification failed: check Phone Auth and SHA-256 (${displayCode})`;
   }
 
   if (
@@ -305,6 +359,24 @@ export function mapBackupError(err: unknown, isAr = true): string {
     return isAr
       ? `البريد الإلكتروني غير صحيح (${displayCode})`
       : `Invalid email address (${displayCode})`;
+  }
+
+  if (
+    codeLower === 'auth/invalid-phone-credentials' ||
+    msgLower.includes('invalid-phone-credentials')
+  ) {
+    return isAr
+      ? `رقم الهاتف أو الكود غير صحيح (${displayCode})`
+      : `Incorrect phone number or password (${displayCode})`;
+  }
+
+  if (
+    codeLower === 'auth/phone-already-in-use' ||
+    msgLower.includes('phone-already-in-use')
+  ) {
+    return isAr
+      ? `رقم الهاتف مسجل بالفعل — استخدم تسجيل الدخول (${displayCode})`
+      : `Phone number already registered — try signing in (${displayCode})`;
   }
 
   if (
@@ -385,12 +457,17 @@ export function mapBackupError(err: unknown, isAr = true): string {
     codeLower === 'auth/app-not-authorized' ||
     msgLower.includes('sha-1') ||
     msgLower.includes('sha1') ||
+    msgLower.includes('sha-256') ||
+    msgLower.includes('sha256') ||
+    msgLower.includes('play_integrity') ||
+    msgLower.includes('play integrity') ||
     msgLower.includes('app-not-authorized') ||
     msgLower.includes('captcha-check-failed')
   ) {
+    const cleanReason = message.replace(/\s+/g, ' ').trim().slice(0, 110);
     return isAr
-      ? `تعذر التحقق من تطبيق Android — تأكد من SHA-1 في Firebase (${displayCode})`
-      : `App verification failed — check SHA-1 in Firebase (${displayCode})`;
+      ? `تعذر التحقق من تطبيق Android (SHA-256 / Play Integrity): ${cleanReason || 'تحقق من بصمات التطبيق في Firebase'} (${displayCode})`
+      : `App verification failed (SHA-256 / Play Integrity): ${cleanReason || 'check Firebase fingerprints'} (${displayCode})`;
   }
 
   if (

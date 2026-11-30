@@ -65,14 +65,13 @@ import {
 import {
   BackupAuthUser,
   completeWebGoogleRedirectSignIn,
-  PhoneOtpSession,
-  sendPhoneOtpForBackup,
   signInWithBackupEmailPassword,
+  signInWithBackupPhonePassword,
   signInWithGoogleForBackup,
   signOutBackupAuth,
   signUpWithBackupEmailPassword,
+  signUpWithBackupPhonePassword,
   subscribeBackupAuthState,
-  verifyPhoneOtpForBackup,
 } from './firebase';
 import {
   generateLocalId,
@@ -1578,22 +1577,26 @@ export default function App() {
     }
   }
 
-  async function handleSendPhoneOtp(phoneE164: string): Promise<PhoneOtpSession> {
+  async function handlePhoneSignIn(
+    phoneE164: string,
+    password: string
+  ): Promise<{ restored: boolean }> {
     setBackupBusy(true);
     try {
-      return await sendPhoneOtpForBackup(phoneE164, 'moamen-phone-recaptcha');
+      const user = await signInWithBackupPhonePassword(phoneE164, password);
+      return await syncAfterAuthenticated(user);
     } finally {
       setBackupBusy(false);
     }
   }
 
-  async function handleVerifyPhoneOtp(
-    session: PhoneOtpSession,
-    otpCode: string
+  async function handlePhoneSignUp(
+    phoneE164: string,
+    password: string
   ): Promise<{ restored: boolean }> {
     setBackupBusy(true);
     try {
-      const user = await verifyPhoneOtpForBackup(session, otpCode);
+      const user = await signUpWithBackupPhonePassword(phoneE164, password);
       return await syncAfterAuthenticated(user);
     } finally {
       setBackupBusy(false);
@@ -2302,8 +2305,8 @@ export default function App() {
         onRememberAuthMethod={handleRememberAuthMethod}
         onEmailSignIn={handleEmailSignIn}
         onEmailSignUp={handleEmailSignUp}
-        onSendPhoneOtp={handleSendPhoneOtp}
-        onVerifyPhoneOtp={handleVerifyPhoneOtp}
+        onPhoneSignIn={handlePhoneSignIn}
+        onPhoneSignUp={handlePhoneSignUp}
         onSignInWithGoogle={handleGoogleSignIn}
         onSwitchAccount={handleSwitchAccount}
         onSignOut={handleSignOut}

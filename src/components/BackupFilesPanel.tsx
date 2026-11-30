@@ -16,15 +16,15 @@ import {
 } from 'lucide-react';
 import { IconStyleId } from '../data/customization';
 import { AppLanguage, ThemeConfig } from '../data/themes';
-import { BackupAuthUser, PhoneOtpSession } from '../firebase';
+import { BackupAuthUser } from '../firebase';
 import {
   BackupAuthMethod,
   mapBackupError,
   normalizeAndValidatePhone,
   QueuedBackupRecord,
   validateEmailInput,
-  validateOtpInput,
   validatePasswordInput,
+  validatePhonePasswordInput,
   validatePinInput,
 } from '../services/backupSecurity';
 import { exportFullBackupJSON } from '../services/debtService';
@@ -49,11 +49,8 @@ interface BackupFilesPanelProps {
   onRememberMethod: (method: BackupAuthMethod) => void;
   onEmailSignIn: (email: string, password: string) => Promise<{ restored: boolean }>;
   onEmailSignUp: (email: string, password: string) => Promise<{ restored: boolean }>;
-  onSendPhoneOtp: (phoneE164: string) => Promise<PhoneOtpSession>;
-  onVerifyPhoneOtp: (
-    session: PhoneOtpSession,
-    otpCode: string
-  ) => Promise<{ restored: boolean }>;
+  onPhoneSignIn: (phoneE164: string, password: string) => Promise<{ restored: boolean }>;
+  onPhoneSignUp: (phoneE164: string, password: string) => Promise<{ restored: boolean }>;
   onSignInWithGoogle: () => Promise<{ email: string | null; restored: boolean } | null>;
   onSwitchAccount: () => Promise<void>;
   onSignOut: () => Promise<void>;
@@ -98,8 +95,8 @@ export function BackupFilesPanel({
   onRememberMethod,
   onEmailSignIn,
   onEmailSignUp,
-  onSendPhoneOtp,
-  onVerifyPhoneOtp,
+  onPhoneSignIn,
+  onPhoneSignUp,
   onSignInWithGoogle,
   onSwitchAccount,
   onSignOut,
@@ -118,9 +115,10 @@ export function BackupFilesPanel({
   const [passwordInput, setPasswordInput] = useState('');
   const [showPassword, setShowPassword] = useState(false);
 
+  const [phoneMode, setPhoneMode] = useState<'signin' | 'signup'>('signin');
   const [phoneInput, setPhoneInput] = useState('');
-  const [otpInput, setOtpInput] = useState('');
-  const [otpSession, setOtpSession] = useState<PhoneOtpSession | null>(null);
+  const [phonePasswordInput, setPhonePasswordInput] = useState('');
+  const [showPhonePassword, setShowPhonePassword] = useState(false);
 
   const [authBusy, setAuthBusy] = useState(false);
   const [backupError, setBackupError] = useState<string | null>(null);
@@ -161,8 +159,7 @@ export function BackupFilesPanel({
     setNextPinConfirmInput('');
     setNewPinInput('');
     setConfirmPinInput('');
-    setOtpSession(null);
-    setOtpInput('');
+    setPhonePasswordInput('');
   }, [backupUser?.uid]);
 
   const formattedLastBackup = formatBackupTime(lastBackupAt, lang);
@@ -230,7 +227,7 @@ export function BackupFilesPanel({
     }
   }
 
-  async function handleSendOtpSubmit(e: FormEvent) {
+  async function handlePhoneSubmit(e: FormEvent) {
     e.preventDefault();
     setBackupError(null);
     setBackupInfo(null);
@@ -240,52 +237,25 @@ export function BackupFilesPanel({
       setBackupError(phoneCheck.error);
       return;
     }
-
-    setAuthBusy(true);
-    try {
-      onRememberMethod('phone');
-      const session = await onSendPhoneOtp(phoneCheck.value);
-      if (session.autoVerifiedUser) {
-        await onVerifyPhoneOtp(session, '000000');
-        onToast(isAr ? 'تم التحقق من رقم الهاتف تلقائياً' : 'Phone verified automatically');
-        return;
-      }
-      setOtpSession(session);
-      setOtpInput('');
-      setBackupInfo(
-        isAr
-          ? `تم إرسال كود التحقق إلى ${phoneCheck.value}`
-          : `Verification code sent to ${phoneCheck.value}`
-      );
-    } catch (err) {
-      setBackupError(mapBackupError(err, isAr));
-    } finally {
-      setAuthBusy(false);
-    }
-  }
-
-  async function handleVerifyOtpSubmit(e: FormEvent) {
-    e.preventDefault();
-    if (!otpSession) return;
-    setBackupError(null);
-    setBackupInfo(null);
-
-    const otpCheck = validateOtpInput(otpInput);
-    if (!otpCheck.ok) {
-      setBackupError(otpCheck.error);
+    const pwdCheck = validatePhonePasswordInput(phonePasswordInput);
+    if (!pwdCheck.ok) {
+      setBackupError(pwdCheck.error);
       return;
     }
 
     setAuthBusy(true);
     try {
-      const res = await onVerifyPhoneOtp(otpSession, otpCheck.value);
-      setOtpSession(null);
-      setOtpInput('');
+      onRememberMethod('phone');
+      const res =
+        phoneMode === 'signup'
+          ? await onPhoneSignUp(phoneCheck.value, pwdCheck.value)
+          : await onPhoneSignIn(phoneCheck.value, pwdCheck.value);
+      setPhonePasswordInput('');
       onToast(
         res.restored
           ? isAr
-            ? 'تم تأكيد الرقم واستعادة النسخة السحابية'
-            : 'Phone verified & cloud backup restored'
+            ? 'تم تسجيل الدخول برقم الهاتف واستعادة النسخة'
+            : 'Signed in with phone & backup restored'
           : isAr
           ? 'تم تسجيل الدخول برقم الهاتف بنجاح'
           : 'Signed in with phone successfully'
@@ -1063,89 +1033,97 @@ export function BackupFilesPanel({
             </form>
           )}
 
-          {/* 2. Phone + OTP Form */}
+          {/* 2. Phone + Password/Code Form (No SMS needed) */}
           {authMethod === 'phone' && (
-            <div className="space-y-2.5">
-              {!otpSession ? (
-                <form onSubmit={handleSendOtpSubmit} noValidate className="space-y-2.5">
-                  <input
-                    type="tel"
-                    inputMode="tel"
-                    dir="ltr"
-                    value={phoneInput}
-                    onChange={(e) => {
-                      setPhoneInput(e.target.value);
-                      if (backupError) setBackupError(null);
-                    }}
-                    placeholder="01012345678 / +201012345678"
-                    className="w-full h-10 px-3 text-xs font-mono-num bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl"
-                  />
-                  <button
-                    type="submit"
-                    disabled={authBusy || backupBusy}
-                    className={`w-full h-11 px-4 text-xs font-bold text-white ${theme.accentBg} ${theme.accentBgHover} disabled:opacity-50 rounded-xl cursor-pointer transition-colors`}
-                  >
-                    {authBusy
-                      ? isAr
-                        ? 'جاري إرسال الكود...'
-                        : 'Sending code...'
-                      : isAr
-                      ? 'إرسال كود التحقق'
-                      : 'Send Verification Code'}
-                  </button>
-                </form>
-              ) : (
-                <form onSubmit={handleVerifyOtpSubmit} noValidate className="space-y-2.5">
-                  <p className="text-[11px] text-slate-600 dark:text-slate-300" dir="ltr">
-                    {otpSession.phoneNumber}
-                  </p>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    maxLength={8}
-                    dir="ltr"
-                    autoFocus
-                    value={otpInput}
-                    onChange={(e) => {
-                      setOtpInput(e.target.value);
-                      if (backupError) setBackupError(null);
-                    }}
-                    placeholder={isAr ? 'أدخل كود التحقق' : 'Enter verification code'}
-                    className="w-full h-10 px-3 text-sm font-mono-num text-center tracking-widest bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl"
-                  />
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      disabled={authBusy}
-                      onClick={() => {
-                        setOtpSession(null);
-                        setOtpInput('');
-                        setBackupError(null);
-                        setBackupInfo(null);
-                      }}
-                      className="h-10 px-3 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl cursor-pointer"
-                    >
-                      {isAr ? 'تغيير الرقم' : 'Change Number'}
-                    </button>
-                    <button
-                      type="submit"
-                      disabled={authBusy || backupBusy}
-                      className={`h-10 px-3 text-xs font-bold text-white ${theme.accentBg} ${theme.accentBgHover} disabled:opacity-50 rounded-xl cursor-pointer`}
-                    >
-                      {authBusy
-                        ? isAr
-                          ? 'جاري التحقق...'
-                          : 'Verifying...'
-                        : isAr
-                        ? 'تأكيد الكود'
-                        : 'Verify Code'}
-                    </button>
-                  </div>
-                </form>
-              )}
-              {/* Invisible Web reCAPTCHA fallback container */}
-              <div id="moamen-phone-recaptcha" />
-            </div>
+            <form onSubmit={handlePhoneSubmit} noValidate className="space-y-2.5">
+              <div className="grid grid-cols-2 gap-1.5 bg-slate-200/60 dark:bg-slate-900/60 p-1 rounded-xl">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPhoneMode('signin');
+                    setBackupError(null);
+                  }}
+                  className={`h-8 rounded-lg text-[11px] font-bold cursor-pointer transition-all ${
+                    phoneMode === 'signin'
+                      ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-2xs'
+                      : 'text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  {isAr ? 'تسجيل الدخول' : 'Sign In'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPhoneMode('signup');
+                    setBackupError(null);
+                  }}
+                  className={`h-8 rounded-lg text-[11px] font-bold cursor-pointer transition-all ${
+                    phoneMode === 'signup'
+                      ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-2xs'
+                      : 'text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  {isAr ? 'حساب جديد' : 'Create Account'}
+                </button>
+              </div>
+
+              <input
+                type="tel"
+                inputMode="tel"
+                dir="ltr"
+                value={phoneInput}
+                onChange={(e) => {
+                  setPhoneInput(e.target.value);
+                  if (backupError) setBackupError(null);
+                }}
+                placeholder="01012345678 / +201012345678"
+                className="w-full h-10 px-3 text-xs font-mono-num bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl"
+              />
+
+              <div className="relative">
+                <input
+                  type={showPhonePassword ? 'text' : 'password'}
+                  dir="ltr"
+                  value={phonePasswordInput}
+                  onChange={(e) => {
+                    setPhonePasswordInput(e.target.value);
+                    if (backupError) setBackupError(null);
+                  }}
+                  placeholder={
+                    isAr
+                      ? 'كلمة المرور أو الكود (6 أحرف أو أرقام فأكثر)'
+                      : 'Password / Code (min 6 chars)'
+                  }
+                  className="w-full h-10 px-3 pe-10 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPhonePassword((v) => !v)}
+                  aria-label={showPhonePassword ? 'Hide password' : 'Show password'}
+                  className="absolute inset-y-0 end-0 w-10 flex items-center justify-center text-slate-400 hover:text-slate-600 cursor-pointer"
+                >
+                  {showPhonePassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+
+              <button
+                type="submit"
+                disabled={authBusy || backupBusy}
+                className={`w-full h-11 px-4 text-xs font-bold text-white ${theme.accentBg} ${theme.accentBgHover} disabled:opacity-50 rounded-xl cursor-pointer transition-colors`}
+              >
+                {authBusy || backupBusy
+                  ? isAr
+                    ? 'جاري التنفيذ...'
+                    : 'Please wait...'
+                  : phoneMode === 'signup'
+                  ? isAr
+                    ? 'إنشاء حساب برقم الهاتف'
+                    : 'Create Account with Phone'
+                  : isAr
+                  ? 'دخول برقم الهاتف'
+                  : 'Sign In with Phone'}
+              </button>
+            </form>
           )}
 
           {/* 3. Optional Google Sign-In */}

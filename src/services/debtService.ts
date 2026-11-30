@@ -1094,18 +1094,58 @@ export async function pullCloudBackup(uid: string): Promise<{
 
 export interface NativeBackupExportAdapter {
   isNativePlatform(): boolean;
+  saveViaNativeMediaStore?(
+    fileName: string,
+    content: string
+  ): Promise<{ uri: string; shareUri: string } | null>;
   writeDocumentsFile(fileName: string, content: string): Promise<{ uri: string }>;
+  writeDataFile?(fileName: string, content: string): Promise<{ uri: string }>;
   writeCacheFile?(fileName: string, content: string): Promise<{ uri: string }>;
   shareFile(options: { title: string; url: string; dialogTitle: string }): Promise<void>;
 }
 
 const DEFAULT_NATIVE_EXPORT_ADAPTER: NativeBackupExportAdapter = {
   isNativePlatform: () => Capacitor.isNativePlatform(),
+  saveViaNativeMediaStore: async (fileName: string, content: string) => {
+    try {
+      const bridge = (
+        window as Window & {
+          MoamenNative?: { saveDocumentFile?: (name: string, body: string) => string };
+        }
+      ).MoamenNative;
+      if (!bridge?.saveDocumentFile) return null;
+      const raw = bridge.saveDocumentFile(fileName, content);
+      const parsed = JSON.parse(raw) as {
+        ok?: boolean;
+        documentsUri?: string;
+        shareUri?: string;
+      };
+      if (parsed?.ok && parsed.shareUri) {
+        return {
+          uri: parsed.documentsUri || parsed.shareUri,
+          shareUri: parsed.shareUri,
+        };
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  },
   writeDocumentsFile: async (fileName: string, content: string) => {
     const res = await Filesystem.writeFile({
       path: fileName,
       data: content,
       directory: Directory.Documents,
+      encoding: Encoding.UTF8,
+      recursive: true,
+    });
+    return { uri: res.uri };
+  },
+  writeDataFile: async (fileName: string, content: string) => {
+    const res = await Filesystem.writeFile({
+      path: fileName,
+      data: content,
+      directory: Directory.Data,
       encoding: Encoding.UTF8,
       recursive: true,
     });
@@ -1124,8 +1164,8 @@ const DEFAULT_NATIVE_EXPORT_ADAPTER: NativeBackupExportAdapter = {
   shareFile: async ({ title, url, dialogTitle }) => {
     await Share.share({
       title,
-      text: title,
-      url,
+      files: url.startsWith('file:') ? [url] : undefined,
+      url: url.startsWith('file:') ? undefined : url,
       dialogTitle,
     });
   },
@@ -1211,41 +1251,87 @@ export async function exportFullBackupJSON(
   const jsonContent = JSON.stringify(payload, null, 2);
 
   if (adapter.isNativePlatform()) {
-    const written = await adapter.writeDocumentsFile(fileName, jsonContent);
+    let savedUri = '';
+    let shareUri = '';
+    let savedToDocuments = false;
+    let lastWriteError: unknown = null;
+
+    if (adapter.saveViaNativeMediaStore) {
+      const nativeDoc = await adapter.saveViaNativeMediaStore(fileName, jsonContent);
+      if (nativeDoc) {
+        savedUri = nativeDoc.uri;
+        shareUri = nativeDoc.shareUri;
+        savedToDocuments = true;
+      }
+    }
+
+    if (!savedToDocuments) {
+      try {
+        const docRes = await adapter.writeDocumentsFile(fileName, jsonContent);
+        savedUri = docRes.uri;
+        savedToDocuments = true;
+      } catch (docErr) {
+        lastWriteError = docErr;
+        try {
+          const stamped = `Moamen/hesabaty-backup-${new Date()
+            .toISOString()
+            .replace(/[:.]/g, '-')
+            .slice(0, 19)}.json`;
+          const subDocRes = await adapter.writeDocumentsFile(stamped, jsonContent);
+          savedUri = subDocRes.uri;
+          savedToDocuments = true;
+        } catch (subDocErr) {
+          lastWriteError = subDocErr;
+        }
+      }
+    }
+
+    if (!shareUri && adapter.writeCacheFile) {
+      try {
+        const cached = await adapter.writeCacheFile(fileName, jsonContent);
+        shareUri = cached.uri;
+        if (!savedUri) savedUri = cached.uri;
+      } catch (cacheErr) {
+        if (!lastWriteError) lastWriteError = cacheErr;
+      }
+    }
+
+    if (!savedUri && adapter.writeDataFile) {
+      try {
+        const dataRes = await adapter.writeDataFile(fileName, jsonContent);
+        savedUri = dataRes.uri;
+        if (!shareUri) shareUri = dataRes.uri;
+      } catch (dataErr) {
+        if (!lastWriteError) lastWriteError = dataErr;
+      }
+    }
+
+    if (!savedUri && !shareUri) {
+      throw lastWriteError || new Error('OS-PLUG-FILE-0013');
+    }
+
+    const targetShareUri = shareUri || savedUri;
     try {
       await adapter.shareFile({
         title: fileName,
-        url: written.uri,
+        url: targetShareUri,
         dialogTitle: fileName,
       });
     } catch (shareErr) {
       const shareMsg = shareErr instanceof Error ? shareErr.message : String(shareErr ?? '');
       const lower = shareMsg.toLowerCase();
       if (lower.includes('cancel') || lower.includes('abort')) {
-        // User dismissed share sheet after file was already saved in Documents
-      } else if (adapter.writeCacheFile) {
-        // Fallback for Android 11+ OEMs where Documents content:// URI cannot be re-shared directly
-        try {
-          const cached = await adapter.writeCacheFile(fileName, jsonContent);
-          await adapter.shareFile({
-            title: fileName,
-            url: cached.uri,
-            dialogTitle: fileName,
-          });
-        } catch (cacheShareErr) {
-          const cacheMsg =
-            cacheShareErr instanceof Error ? cacheShareErr.message : String(cacheShareErr ?? '');
-          if (!cacheMsg.toLowerCase().includes('cancel')) {
-            console.warn('[Moamen Export] Share sheet failed after saving to Documents:', cacheShareErr);
-          }
-        }
+        // User dismissed share sheet; if file was saved locally we still report success
+      } else if (savedToDocuments) {
+        console.warn('[Moamen Export] Share sheet failed after saving to Documents:', shareErr);
       } else {
-        console.warn('[Moamen Export] Share sheet error after saving to Documents:', shareErr);
+        throw shareErr;
       }
     }
+
     return {
       fileName,
-      uri: written.uri,
+      uri: savedUri || shareUri,
       platform: 'native',
     };
   }

@@ -22,6 +22,10 @@ import {
 } from 'firebase/auth';
 import { getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
+import {
+  extractPhoneFromAuthEmail,
+  phoneNumberToAuthEmail,
+} from './services/backupSecurity';
 
 const resolvedDatabaseId =
   firebaseConfig.firestoreDatabaseId &&
@@ -74,6 +78,17 @@ export interface PhoneOtpSession {
 
 export function toBackupAuthUser(user: User | null): BackupAuthUser | null {
   if (!user) return null;
+  const syntheticPhone = extractPhoneFromAuthEmail(user.email);
+  if (syntheticPhone) {
+    return {
+      uid: user.uid,
+      email: null,
+      phoneNumber: syntheticPhone,
+      displayName: user.displayName || null,
+      providerId: 'phone',
+      authSource: 'js',
+    };
+  }
   const primaryProvider = user.providerData?.[0]?.providerId || null;
   return {
     uid: user.uid,
@@ -254,6 +269,61 @@ export async function signUpWithBackupEmailPassword(
   return mapped;
 }
 
+function mapPhonePasswordAuthError(err: unknown): never {
+  const code = getErrorCode(err).toLowerCase();
+  const msg = getErrorMessage(err);
+  if (code === 'auth/email-already-in-use' || msg.toLowerCase().includes('email-already-in-use')) {
+    throw createCodedError('auth/phone-already-in-use', msg);
+  }
+  if (
+    code === 'auth/user-not-found' ||
+    code === 'auth/wrong-password' ||
+    code === 'auth/invalid-credential' ||
+    code === 'auth/invalid-login-credentials'
+  ) {
+    throw createCodedError('auth/invalid-phone-credentials', msg);
+  }
+  throw err;
+}
+
+export async function signInWithBackupPhonePassword(
+  phoneE164: string,
+  password: string
+): Promise<BackupAuthUser> {
+  assertFirebaseConfigured();
+  if (Capacitor.isNativePlatform()) {
+    await FirebaseAuthentication.signOut().catch(() => {});
+  }
+  const syntheticEmail = phoneNumberToAuthEmail(phoneE164);
+  try {
+    const cred = await signInWithEmailAndPassword(auth, syntheticEmail, password);
+    const mapped = toBackupAuthUser(cred.user);
+    if (!mapped) throw createCodedError('auth/not-signed-in', 'No user returned after phone sign-in');
+    return mapped;
+  } catch (err) {
+    mapPhonePasswordAuthError(err);
+  }
+}
+
+export async function signUpWithBackupPhonePassword(
+  phoneE164: string,
+  password: string
+): Promise<BackupAuthUser> {
+  assertFirebaseConfigured();
+  if (Capacitor.isNativePlatform()) {
+    await FirebaseAuthentication.signOut().catch(() => {});
+  }
+  const syntheticEmail = phoneNumberToAuthEmail(phoneE164);
+  try {
+    const cred = await createUserWithEmailAndPassword(auth, syntheticEmail, password);
+    const mapped = toBackupAuthUser(cred.user);
+    if (!mapped) throw createCodedError('auth/not-signed-in', 'No user returned after phone sign-up');
+    return mapped;
+  } catch (err) {
+    mapPhonePasswordAuthError(err);
+  }
+}
+
 let activeWebRecaptcha: RecaptchaVerifier | null = null;
 
 function clearWebRecaptcha(): void {
@@ -341,15 +411,34 @@ export async function sendPhoneOtpForBackup(
             await FirebaseAuthentication.addListener('phoneVerificationFailed', (event) => {
               const rawMsg = event?.message || 'Phone verification failed';
               const lower = rawMsg.toLowerCase();
-              const inferredCode = lower.includes('too many')
-                ? 'auth/too-many-requests'
-                : lower.includes('invalid') && lower.includes('phone')
-                ? 'auth/invalid-phone-number'
-                : lower.includes('not authorized') || lower.includes('sha')
-                ? 'auth/app-not-authorized'
-                : lower.includes('network')
-                ? 'auth/network-request-failed'
-                : 'auth/phone-verification-failed';
+              const inferredCode =
+                lower.includes('billing_not_enabled') ||
+                lower.includes('billing') ||
+                lower.includes('not allowed to use phone auth')
+                  ? 'auth/billing-not-enabled'
+                  : lower.includes('region') ||
+                    lower.includes('geographical') ||
+                    lower.includes('sms unable to be sent')
+                  ? 'auth/sms-region-restricted'
+                  : lower.includes('quota')
+                  ? 'auth/quota-exceeded'
+                  : lower.includes('too many')
+                  ? 'auth/too-many-requests'
+                  : lower.includes('invalid') && lower.includes('phone')
+                  ? 'auth/invalid-phone-number'
+                  : lower.includes('app identifier') ||
+                    lower.includes('play_integrity') ||
+                    lower.includes('play integrity') ||
+                    lower.includes('invalid-app-credential') ||
+                    lower.includes('invalid app credential') ||
+                    lower.includes('recaptcha') ||
+                    lower.includes('captcha')
+                  ? 'auth/captcha-check-failed'
+                  : lower.includes('not authorized') || lower.includes('sha') || lower.includes('17028')
+                  ? 'auth/app-not-authorized'
+                  : lower.includes('network')
+                  ? 'auth/network-request-failed'
+                  : 'auth/phone-verification-failed';
               finishReject(createCodedError(inferredCode, rawMsg));
             })
           );
