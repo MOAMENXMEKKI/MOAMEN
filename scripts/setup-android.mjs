@@ -1533,7 +1533,11 @@ if (fs.existsSync(rootGoogleServicesPath)) {
       );
     } else {
       const parsedGs = JSON.parse(rawGs);
-      const webClient = parsedGs?.client?.[0]?.oauth_client?.find((c) => c?.client_type === 3);
+      const moamenClient =
+        parsedGs?.client?.find(
+          (c) => c?.client_info?.android_client_info?.package_name === 'com.moamen.app'
+        ) || parsedGs?.client?.[0];
+      const webClient = moamenClient?.oauth_client?.find((c) => c?.client_type === 3);
       if (isRealFirebaseValue(webClient?.client_id)) {
         googleServicesWebClientId = webClient.client_id;
       }
@@ -1559,8 +1563,26 @@ if (fs.existsSync(rootGoogleServicesPath)) {
         let appBuild = fs.readFileSync(appBuildGradlePath, 'utf8');
         if (!appBuild.includes('com.google.gms.google-services')) {
           appBuild = `${appBuild.trimEnd()}\napply plugin: 'com.google.gms.google-services'\n`;
-          fs.writeFileSync(appBuildGradlePath, appBuild, 'utf8');
         }
+        const rootKeystorePath = path.join(root, 'debug.keystore');
+        const rootKeystoreB64Path = path.join(root, 'debug.keystore.base64');
+        let resolvedDebugStoreFile = null;
+        if (fs.existsSync(rootKeystorePath)) {
+          resolvedDebugStoreFile = '../../debug.keystore';
+        } else if (fs.existsSync(rootKeystoreB64Path)) {
+          const ciKeystorePath = path.join(root, 'android', 'app', 'ci-debug.keystore');
+          const b64 = fs.readFileSync(rootKeystoreB64Path, 'utf8').replace(/\s+/g, '');
+          fs.writeFileSync(ciKeystorePath, Buffer.from(b64, 'base64'));
+          resolvedDebugStoreFile = 'ci-debug.keystore';
+        }
+        if (resolvedDebugStoreFile && !appBuild.includes('signingConfigs')) {
+          appBuild = appBuild.replace(
+            /buildTypes\s*\{/,
+            `signingConfigs {\n        debug {\n            storeFile file('${resolvedDebugStoreFile}')\n            storePassword 'android'\n            keyAlias 'androiddebugkey'\n            keyPassword 'android'\n        }\n    }\n    buildTypes {`
+          );
+          console.log(`Configured Capacitor debug signing with ${resolvedDebugStoreFile} for matching SHA-1.`);
+        }
+        fs.writeFileSync(appBuildGradlePath, appBuild, 'utf8');
       }
     }
   } catch (err) {

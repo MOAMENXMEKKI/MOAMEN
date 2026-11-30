@@ -1,12 +1,12 @@
 {
-  "projectId": "NEW_FIREBASE_PROJECT_ID",
-  "appId": "NEW_FIREBASE_WEB_APP_ID",
-  "apiKey": "NEW_FIREBASE_API_KEY",
-  "authDomain": "NEW_FIREBASE_AUTH_DOMAIN",
-  "firestoreDatabaseId": "(default)",
-  "storageBucket": "NEW_FIREBASE_STORAGE_BUCKET",
-  "messagingSenderId": "NEW_FIREBASE_MESSAGING_SENDER_ID",
+  "projectId": "gen-lang-client-0761232134",
+  "appId": "1:878686172498:android:b117e33708a6bbb79fb68b",
+  "apiKey": "AIzaSyC9B8PUaEOwHREOGdSW0grmhScm_Afpwo0",
+  "authDomain": "gen-lang-client-0761232134.firebaseapp.com",
+  "firestoreDatabaseId": "ai-studio-android-moamen-a176a092-2987-4693-b47e-d8fcaae9ebf2",
+  "storageBucket": "gen-lang-client-0761232134.firebasestorage.app",
+  "messagingSenderId": "878686172498",
   "measurementId": "",
-  "oAuthClientId": "NEW_FIREBASE_WEB_CLIENT_ID",
+  "oAuthClientId": "878686172498-81s38sr5cc0cnrhergllfr3qcqe3o9r9.apps.googleusercontent.com",
   "recaptchaSiteKey": ""
 }
