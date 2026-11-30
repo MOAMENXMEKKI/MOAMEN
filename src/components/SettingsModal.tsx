@@ -1,21 +1,19 @@
 import { ChangeEvent, ReactNode, useEffect, useRef, useState } from 'react';
+import { App as CapApp } from '@capacitor/app';
+import { Capacitor, PluginListenerHandle } from '@capacitor/core';
 import {
   BellRing,
   Check,
   ChevronLeft,
   ChevronRight,
   Cloud,
-  CloudCheck,
   Eye,
   EyeOff,
   Image,
   LayoutGrid,
-  LogOut,
-  Mail,
   Maximize2,
   Music,
   Palette,
-  RefreshCw,
   RotateCcw,
   ShieldAlert,
   Sliders,
@@ -95,18 +93,18 @@ import {
   CURRENCIES,
   Currency,
   DebtRecord,
-  exportDebtsToCSV,
   getTodayISO,
   UserProfile,
   WalletRecord,
 } from '../types/debt';
-import { exportFullBackupJSON } from '../services/debtService';
 import {
+  checkPhoneNotificationPermission,
   formatDueNotification,
   getNativeAlarmStatus,
   getNotificationPermissionStatus,
   isNativeNotificationBridgeAvailable,
   NativeAlarmStatus,
+  openNativeAppNotificationSettings,
   openNativeExactAlarmSettings,
   openNativeFullScreenSettings,
   PhonePermissionStatus,
@@ -115,9 +113,12 @@ import {
   requestPhoneNotificationPermission,
   scheduleDelayedTestNotification,
   sendTestPhoneNotification,
+  syncBatteryExemptionCleanup,
 } from '../services/notificationService';
-import { BackupAuthUser } from '../firebase';
+import { BackupAuthMethod, QueuedBackupRecord } from '../services/backupSecurity';
+import { BackupAuthUser, PhoneOtpSession } from '../firebase';
 import { AppIcon } from './AppIcon';
+import { BackupFilesPanel } from './BackupFilesPanel';
 import { PersonAlertBadge } from './PersonAlertBadge';
 import { PWAInstallButton } from './PWAInstallButton';
 import { WalletLogo } from './WalletLogos';
@@ -126,9 +127,12 @@ import { useSwipeBack } from '../hooks/useSwipeBack';
 interface SettingsModalProps {
   isOpen: boolean;
   backupUser: BackupAuthUser | null;
+  rememberedAuthMethod: BackupAuthMethod;
   autoBackupEnabled: boolean;
   lastBackupAt: string | null;
   backupBusy: boolean;
+  pinConfigured: boolean | null;
+  pendingQueuedBackup: QueuedBackupRecord | null;
   profile: UserProfile;
   debts: DebtRecord[];
   wallets: WalletRecord[];
@@ -174,13 +178,21 @@ interface SettingsModalProps {
       >
     >
   ) => Promise<void>;
+  onRememberAuthMethod: (method: BackupAuthMethod) => void;
+  onEmailSignIn: (email: string, password: string) => Promise<{ restored: boolean }>;
+  onEmailSignUp: (email: string, password: string) => Promise<{ restored: boolean }>;
+  onSendPhoneOtp: (phoneE164: string) => Promise<PhoneOtpSession>;
+  onVerifyPhoneOtp: (session: PhoneOtpSession, otpCode: string) => Promise<{ restored: boolean }>;
   onSignInWithGoogle: () => Promise<{ email: string | null; restored: boolean } | null>;
-  onSwitchGoogleAccount: () => Promise<{ email: string | null; restored: boolean } | null>;
+  onSwitchAccount: () => Promise<void>;
+  onSignOut: () => Promise<void>;
+  onCreatePin: (newPin: string) => Promise<void>;
+  onVerifyPin: (pin: string) => Promise<boolean>;
+  onChangePin: (currentPin: string, newPin: string) => Promise<boolean>;
   onToggleAutoBackup: (enabled: boolean) => void;
-  onBackupNow: () => Promise<void>;
+  onBackupNow: () => Promise<{ status: 'synced' | 'queued'; message: string }>;
   onRestoreFromCloud: () => Promise<boolean>;
   onRestoreJsonFile: (rawJsonText: string) => Promise<{ importedDebts: number; importedWallets: number }>;
-  onSignOutGoogle: () => Promise<void>;
 }
 
 type NavPickerFilter = 'all' | 'samsung' | 'colored' | 'mono';
@@ -192,116 +204,15 @@ type SettingsFolderId =
   | 'pages_bar'
   | 'backup';
 
-function formatBackupTime(iso: string | null, lang: AppLanguage): string | null {
-  if (!iso) return null;
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return null;
-  return new Intl.DateTimeFormat(lang === 'ar' ? 'ar-EG' : 'en-US', {
-    month: 'short',
-    day: 'numeric',
-    hour: 'numeric',
-    minute: '2-digit',
-  }).format(date);
-}
-
-function parseBackupErrorDetails(err: unknown): { code: string; message: string } {
-  const rawCode =
-    err && typeof err === 'object' && 'code' in err && typeof (err as { code?: unknown }).code === 'string'
-      ? (err as { code: string }).code
-      : '';
-  const rawMsg =
-    err instanceof Error
-      ? err.message
-      : err && typeof err === 'object' && 'message' in err && typeof (err as { message?: unknown }).message === 'string'
-      ? (err as { message: string }).message
-      : String(err ?? '');
-
-  if (rawMsg.startsWith('{')) {
-    try {
-      const parsed = JSON.parse(rawMsg) as { code?: unknown; error?: unknown };
-      const parsedCode = typeof parsed.code === 'string' ? parsed.code : rawCode;
-      const parsedMsg = typeof parsed.error === 'string' ? parsed.error : rawMsg;
-      return { code: parsedCode, message: parsedMsg };
-    } catch {
-      // Fall through to raw message
-    }
-  }
-  return { code: rawCode, message: rawMsg };
-}
-
-function mapBackupError(err: unknown, isAr: boolean): string {
-  console.error('[Moamen Backup Error]', err);
-  const { code, message } = parseBackupErrorDetails(err);
-  const codeLower = code.toLowerCase();
-  const msgLower = message.toLowerCase();
-
-  if (
-    codeLower === 'auth/popup-closed-by-user' ||
-    codeLower === 'auth/cancelled-popup-request' ||
-    codeLower === 'auth/user-cancelled' ||
-    msgLower.includes('getcredentialcancellationexception') ||
-    msgLower.includes('popup-closed-by-user') ||
-    msgLower.includes('canceled') ||
-    msgLower.includes('cancelled')
-  ) {
-    return isAr
-      ? 'تم إلغاء تسجيل الدخول بحساب Google.'
-      : 'Google sign-in was cancelled.';
-  }
-
-  if (codeLower === 'auth/not-signed-in' || msgLower.includes('auth/not-signed-in')) {
-    return isAr
-      ? 'يرجى تسجيل الدخول بحساب Google أولاً.'
-      : 'Please sign in with Google first.';
-  }
-
-  if (
-    codeLower === 'permission-denied' ||
-    codeLower === 'firestore/permission-denied' ||
-    msgLower.includes('missing or insufficient permissions') ||
-    msgLower.includes('permission-denied')
-  ) {
-    return isAr
-      ? 'تعذر الوصول للنسخ الاحتياطي السحابي بسبب صلاحيات الحساب. تأكد من تسجيل الدخول وحاول مجدداً.'
-      : 'Cloud backup permission denied. Please make sure you are signed in and try again.';
-  }
-
-  if (
-    codeLower === 'unavailable' ||
-    codeLower === 'firestore/unavailable' ||
-    codeLower === 'auth/network-request-failed' ||
-    msgLower.includes('auth/network-request-failed') ||
-    msgLower.includes('network-request-failed') ||
-    msgLower.includes('failed to fetch') ||
-    msgLower.includes('networkerror') ||
-    msgLower.includes('net::err_') ||
-    msgLower.includes('could not reach cloud firestore backend') ||
-    msgLower.includes('client is offline') ||
-    msgLower.includes('timeout')
-  ) {
-    return isAr
-      ? 'تعذر الاتصال بالإنترنت. تأكد من الشبكة وحاول مجدداً.'
-      : 'Unable to connect to the internet. Please check your network and try again.';
-  }
-
-  const detailCode = code || (msgLower.includes('auth/') ? message.match(/auth\/[a-z0-9-]+/i)?.[0] : '');
-  if (detailCode) {
-    return isAr
-      ? `حدث خطأ أثناء النسخ الاحتياطي أو تسجيل الدخول (${detailCode}). حاول مرة أخرى.`
-      : `Backup or sign-in failed (${detailCode}). Please try again.`;
-  }
-
-  return isAr
-    ? 'حدث خطأ أثناء حفظ النسخة الاحتياطية. حاول مرة أخرى.'
-    : 'Something went wrong while syncing backup. Please try again.';
-}
-
 export function SettingsModal({
   isOpen,
   backupUser,
+  rememberedAuthMethod,
   autoBackupEnabled,
   lastBackupAt,
   backupBusy,
+  pinConfigured,
+  pendingQueuedBackup,
   profile,
   debts,
   wallets,
@@ -312,13 +223,21 @@ export function SettingsModal({
   effectiveAppIconId,
   onClose,
   onUpdateProfile,
+  onRememberAuthMethod,
+  onEmailSignIn,
+  onEmailSignUp,
+  onSendPhoneOtp,
+  onVerifyPhoneOtp,
   onSignInWithGoogle,
-  onSwitchGoogleAccount,
+  onSwitchAccount,
+  onSignOut,
+  onCreatePin,
+  onVerifyPin,
+  onChangePin,
   onToggleAutoBackup,
   onBackupNow,
   onRestoreFromCloud,
   onRestoreJsonFile,
-  onSignOutGoogle,
 }: SettingsModalProps) {
   const isAr = lang === 'ar';
   const t = STRINGS[lang];
@@ -327,7 +246,6 @@ export function SettingsModal({
   const [savingName, setSavingName] = useState(false);
   const [savedToast, setSavedToast] = useState<string | null>(null);
   const [restoreMsg, setRestoreMsg] = useState<string | null>(null);
-  const [restoring, setRestoring] = useState(false);
 
   // Full 132-avatar gallery toggle & filter inside settings
   const [avatarGalleryOpen, setAvatarGalleryOpen] = useState(false);
@@ -347,10 +265,6 @@ export function SettingsModal({
   const [appIconCategory, setAppIconCategory] = useState<'all' | AppIconCategory>('all');
   const [editingWalletIconType, setEditingWalletIconType] = useState<BuiltinWalletType>('instapay');
 
-  // Google Sign-In Backup state
-  const [authBusy, setAuthBusy] = useState(false);
-  const [backupError, setBackupError] = useState<string | null>(null);
-
   // Folder navigation state (null = folder list home) & phone notifications state
   const [openFolder, setOpenFolder] = useState<SettingsFolderId | null>(null);
   const [wallpaperScope, setWallpaperScope] = useState<'global' | AppPageKey>('global');
@@ -363,7 +277,6 @@ export function SettingsModal({
   const [delayedTestBusy, setDelayedTestBusy] = useState(false);
 
   const photoInputRef = useRef<HTMLInputElement>(null);
-  const backupInputRef = useRef<HTMLInputElement>(null);
   const scrollBodyRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -377,21 +290,59 @@ export function SettingsModal({
       return;
     }
     setOpenFolder(null);
+    let mounted = true;
     const refreshStatus = () => {
-      setPermStatus(getNotificationPermissionStatus());
-      setAlarmStatus(getNativeAlarmStatus());
+      void checkPhoneNotificationPermission().then((status) => {
+        if (mounted) setPermStatus(status);
+      });
+      void syncBatteryExemptionCleanup().then((status) => {
+        if (mounted) setAlarmStatus(status);
+      });
     };
     refreshStatus();
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        refreshStatus();
+      }
+    };
     window.addEventListener('focus', refreshStatus);
+    window.addEventListener('moamen:native-resume', refreshStatus);
+    document.addEventListener('visibilitychange', onVisibility);
+
+    let appStateHandle: PluginListenerHandle | null = null;
+    if (Capacitor.isNativePlatform()) {
+      void CapApp.addListener('appStateChange', ({ isActive }) => {
+        if (isActive) refreshStatus();
+      })
+        .then((handle) => {
+          if (!mounted) {
+            void handle.remove();
+          } else {
+            appStateHandle = handle;
+          }
+        })
+        .catch(() => {});
+    }
+
     return () => {
+      mounted = false;
       stopNotificationTonePreview();
       window.removeEventListener('focus', refreshStatus);
+      window.removeEventListener('moamen:native-resume', refreshStatus);
+      document.removeEventListener('visibilitychange', onVisibility);
+      if (appStateHandle) {
+        void appStateHandle.remove().catch(() => {});
+      }
     };
   }, [isOpen]);
 
   useEffect(() => {
     if (openFolder !== 'speed_alerts') {
       stopNotificationTonePreview();
+    } else {
+      void checkPhoneNotificationPermission().then(setPermStatus);
+      void syncBatteryExemptionCleanup().then(setAlarmStatus);
     }
   }, [openFolder]);
 
@@ -417,8 +368,6 @@ export function SettingsModal({
   });
 
   if (!isOpen) return null;
-
-  const formattedLastBackup = formatBackupTime(lastBackupAt, lang);
   const currentNavIcons: NavIconsConfig = {
     ...DEFAULT_NAV_ICONS,
     ...(profile.navIcons || {}),
@@ -536,18 +485,22 @@ export function SettingsModal({
   async function handleToggleNotifications() {
     const nextEnabled = !notifSettings.enabled;
     if (nextEnabled) {
-      const status = await requestPhoneNotificationPermission();
+      const currentPerm = await checkPhoneNotificationPermission();
+      const status =
+        currentPerm === 'default'
+          ? await requestPhoneNotificationPermission()
+          : currentPerm;
       setPermStatus(status);
       updateNotif({ enabled: true });
       if (navSoundEnabled) playNavigationSound('tap');
       showToast(
-        status === 'granted' || isNativeNotif
+        status === 'granted'
           ? isAr
             ? 'تم تفعيل تنبيهات مواعيد السداد على الهاتف'
             : 'Phone payment alerts enabled'
           : isAr
-          ? 'تم التفعيل — اسمح بالإشعارات من المتصفح أو الهاتف لتصلك حتى عند إغلاق الشاشة'
-          : 'Enabled — allow browser/phone notifications to alert even when screen is off'
+          ? 'تم التفعيل — افتح إعدادات الهاتف لمنح إذن الإشعارات'
+          : 'Enabled — open phone settings to allow notification permission'
       );
     } else {
       updateNotif({ enabled: false });
@@ -558,7 +511,9 @@ export function SettingsModal({
   async function handleTestNotification() {
     setTestingNotif(true);
     try {
-      if (permStatus !== 'granted') {
+      const currentPerm = await checkPhoneNotificationPermission();
+      setPermStatus(currentPerm);
+      if (currentPerm === 'default') {
         const status = await requestPhoneNotificationPermission();
         setPermStatus(status);
       }
@@ -578,7 +533,9 @@ export function SettingsModal({
   async function handleDelayedScreenOffTest() {
     setDelayedTestBusy(true);
     try {
-      if (permStatus !== 'granted') {
+      const currentPerm = await checkPhoneNotificationPermission();
+      setPermStatus(currentPerm);
+      if (currentPerm === 'default') {
         const status = await requestPhoneNotificationPermission();
         setPermStatus(status);
       }
@@ -682,8 +639,16 @@ export function SettingsModal({
       id: 'backup',
       titleAr: 'النسخ الاحتياطي والملفات',
       titleEn: 'Backup & Files',
-      summaryAr: backupUser?.email || backupUser?.displayName || 'تسجيل الدخول بحساب Google · تصدير واسترجاع',
-      summaryEn: backupUser?.email || backupUser?.displayName || 'Google Sign-In · Export & restore',
+      summaryAr:
+        backupUser?.email ||
+        backupUser?.phoneNumber ||
+        backupUser?.displayName ||
+        'البريد أو الهاتف أو Google · رقم سري وتصدير',
+      summaryEn:
+        backupUser?.email ||
+        backupUser?.phoneNumber ||
+        backupUser?.displayName ||
+        'Email, Phone OTP or Google · PIN & Export',
       iconBg: 'bg-indigo-500/12 dark:bg-indigo-400/15',
       iconColor: 'text-indigo-600 dark:text-indigo-400',
       icon: <Cloud className="w-4 h-4" />,
@@ -717,65 +682,6 @@ export function SettingsModal({
     e.target.value = '';
   }
 
-  async function handleGoogleSignInClick() {
-    setAuthBusy(true);
-    setBackupError(null);
-    try {
-      const res = await onSignInWithGoogle();
-      if (!res) return;
-      const accountLabel = res.email || '';
-      showToast(
-        res.restored
-          ? isAr
-            ? `تمت استعادة النسخة الاحتياطية لـ ${accountLabel}`
-            : `Backup restored for ${accountLabel}`
-          : isAr
-          ? `تم تسجيل الدخول وتفعيل النسخ الاحتياطي لـ ${accountLabel}`
-          : `Signed in & backup enabled for ${accountLabel}`
-      );
-    } catch (err) {
-      setBackupError(mapBackupError(err, isAr));
-    } finally {
-      setAuthBusy(false);
-    }
-  }
-
-  async function handleSwitchGoogleAccountClick() {
-    setAuthBusy(true);
-    setBackupError(null);
-    try {
-      const res = await onSwitchGoogleAccount();
-      if (!res) return;
-      const accountLabel = res.email || '';
-      showToast(
-        res.restored
-          ? isAr
-            ? `تم التبديل واستعادة النسخة لـ ${accountLabel}`
-            : `Switched account & restored backup for ${accountLabel}`
-          : isAr
-          ? `تم تغيير الحساب إلى ${accountLabel}`
-          : `Switched Google account to ${accountLabel}`
-      );
-    } catch (err) {
-      setBackupError(mapBackupError(err, isAr));
-    } finally {
-      setAuthBusy(false);
-    }
-  }
-
-  async function handleGoogleSignOutClick() {
-    setAuthBusy(true);
-    setBackupError(null);
-    try {
-      await onSignOutGoogle();
-      showToast(isAr ? 'تم تسجيل الخروج من حساب النسخ الاحتياطي' : 'Signed out of Google backup');
-    } catch (err) {
-      setBackupError(mapBackupError(err, isAr));
-    } finally {
-      setAuthBusy(false);
-    }
-  }
-
   function updatePageCustom(pageKey: AppPageKey, patch: Partial<PageCustomSettings>) {
     const existing = profile.pageSettings?.[pageKey] || {};
     onUpdateProfile({
@@ -788,55 +694,6 @@ export function SettingsModal({
       },
     });
     if (navSoundEnabled) playNavigationSound('tap');
-  }
-
-  async function handleManualBackup() {
-    setBackupError(null);
-    try {
-      await onBackupNow();
-      showToast(isAr ? 'تم حفظ النسخة الاحتياطية بنجاح' : 'Backup saved successfully');
-    } catch (err) {
-      setBackupError(mapBackupError(err, isAr));
-    }
-  }
-
-  async function handleCloudRestore() {
-    setBackupError(null);
-    try {
-      const found = await onRestoreFromCloud();
-      if (found) {
-        showToast(isAr ? 'تمت استعادة النسخة الاحتياطية بنجاح' : 'Backup restored successfully');
-      } else {
-        setBackupError(
-          isAr
-            ? 'لا توجد نسخة احتياطية محفوظة لهذا الحساب حتى الآن.'
-            : 'No saved cloud backup found yet for this account.'
-        );
-      }
-    } catch (err) {
-      setBackupError(mapBackupError(err, isAr));
-    }
-  }
-
-  async function handleBackupRestore(e: ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setRestoring(true);
-    setRestoreMsg(null);
-    try {
-      const text = await file.text();
-      const res = await onRestoreJsonFile(text);
-      setRestoreMsg(
-        isAr
-          ? `تم استرجاع ${res.importedDebts} معاملة و ${res.importedWallets} محفظة بنجاح.`
-          : `Restored ${res.importedDebts} entries and ${res.importedWallets} wallets.`
-      );
-    } catch (err) {
-      setRestoreMsg(err instanceof Error ? err.message : 'تعذر قراءة الملف.');
-    } finally {
-      setRestoring(false);
-      e.target.value = '';
-    }
   }
 
   return (
@@ -1014,6 +871,26 @@ export function SettingsModal({
                     {notifSettings.enabled ? (isAr ? 'مفعّل' : 'On') : isAr ? 'متوقف' : 'Off'}
                   </button>
                 </div>
+
+                {permStatus === 'denied' && (
+                  <div className="rounded-xl bg-red-50/90 dark:bg-red-950/40 border border-red-200/80 dark:border-red-800/70 p-2.5 flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <ShieldAlert className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0" />
+                      <span className="text-[11px] font-semibold text-red-700 dark:text-red-300">
+                        {isAr
+                          ? 'إذن الإشعارات مرفوض. افتح الإعدادات لتفعيله.'
+                          : 'Notification permission denied. Open settings to enable.'}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={openNativeAppNotificationSettings}
+                      className="h-8 px-2.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[11px] font-bold shrink-0 cursor-pointer"
+                    >
+                      {isAr ? 'فتح الإعدادات' : 'Open settings'}
+                    </button>
+                  </div>
+                )}
 
                 {notifSettings.enabled && (
                   <div className="space-y-2.5">
@@ -3126,242 +3003,39 @@ export function SettingsModal({
           </section>
           )}
 
-          {/* Folder 6: Google Sign-In Cloud Backup + Local Files */}
+          {/* Folder 6: Cloud Backup (Email/Phone OTP/Google + Secret PIN + Offline Queue) + Local Files */}
           {openFolder === 'backup' && (
-          <section className="space-y-3">
-
-            {backupError && (
-              <div
-                role="alert"
-                className="bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 text-xs rounded-xl p-3"
-              >
-                {backupError}
-              </div>
-            )}
-
-            {backupUser ? (
-              <div className="space-y-3">
-                <div className="bg-emerald-50/70 dark:bg-emerald-950/40 border border-emerald-200/80 dark:border-emerald-900 rounded-2xl p-3.5 space-y-2.5">
-                  <div className="flex items-center gap-3">
-                    <CloudCheck className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                    <div className="min-w-0 flex-1">
-                      <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                        {isAr ? 'النسخ الاحتياطي مفعّل على حساب Google:' : 'Google Cloud Backup Active For:'}
-                      </p>
-                      <p
-                        className="text-xs font-bold text-slate-700 dark:text-slate-200 truncate mt-0.5 flex items-center gap-1.5"
-                        dir="ltr"
-                      >
-                        <Mail className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                        <span className="truncate">{backupUser.email || backupUser.displayName || backupUser.uid}</span>
-                      </p>
-                      {formattedLastBackup && (
-                        <p className="text-[10px] text-emerald-700 dark:text-emerald-300 mt-0.5">
-                          {isAr ? `آخر نسخة احتياطية: ${formattedLastBackup}` : `Last backup: ${formattedLastBackup}`}
-                        </p>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-2 pt-1">
-                    <button
-                      type="button"
-                      disabled={authBusy || backupBusy}
-                      onClick={handleSwitchGoogleAccountClick}
-                      className="min-h-[38px] px-2.5 py-1.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 bg-white/90 dark:bg-slate-900/70 border border-emerald-200 dark:border-emerald-800 rounded-xl flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
-                    >
-                      <RefreshCw className="w-3.5 h-3.5 shrink-0" />
-                      <span>{isAr ? 'تغيير الحساب' : 'Change account'}</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={authBusy || backupBusy}
-                      onClick={handleGoogleSignOutClick}
-                      className="min-h-[38px] px-2.5 py-1.5 text-[11px] font-semibold text-red-600 dark:text-red-400 bg-white/90 dark:bg-slate-900/70 border border-red-200 dark:border-red-900/70 rounded-xl flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
-                    >
-                      <LogOut className="w-3.5 h-3.5 shrink-0" />
-                      <span>{isAr ? 'تسجيل الخروج' : 'Sign out'}</span>
-                    </button>
-                  </div>
-                </div>
-
-                {/* Automatic Backup Toggle */}
-                <div className="flex items-center justify-between gap-3 bg-slate-50 dark:bg-slate-800/70 rounded-2xl p-3.5">
-                  <div className="min-w-0">
-                    <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                      {isAr ? 'النسخ الاحتياطي التلقائي' : 'Automatic Backup'}
-                    </p>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                      {isAr
-                        ? 'حفظ نسخة احتياطية تلقائياً في حساب Google فور أي تعديل'
-                        : 'Automatically save backups to your Google account whenever you make changes'}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => onToggleAutoBackup(!autoBackupEnabled)}
-                    className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold cursor-pointer transition-colors shrink-0 ${
-                      autoBackupEnabled
-                        ? 'bg-emerald-500 text-white'
-                        : 'bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300'
-                    }`}
-                  >
-                    {autoBackupEnabled ? (isAr ? 'مفعّل' : 'On') : isAr ? 'متوقف' : 'Off'}
-                  </button>
-                </div>
-
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    disabled={backupBusy || authBusy}
-                    onClick={handleManualBackup}
-                    className={`min-h-[44px] px-3 text-xs font-semibold text-white ${theme.accentBg} ${theme.accentBgHover} disabled:opacity-60 rounded-xl flex items-center justify-center gap-2 cursor-pointer`}
-                  >
-                    <AppIcon
-                      kind="ui"
-                      name="cloud_backup"
-                      styleId={settingsIconStyle}
-                      sizePx={18}
-                      theme={theme}
-                    />
-                    <span>
-                      {backupBusy
-                        ? isAr
-                          ? 'جاري الحفظ...'
-                          : 'Saving...'
-                        : isAr
-                        ? 'نسخ احتياطي الآن'
-                        : 'Backup Now'}
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={backupBusy || authBusy}
-                    onClick={handleCloudRestore}
-                    className="min-h-[44px] px-3 text-xs font-semibold text-slate-800 dark:text-slate-100 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 disabled:opacity-60 rounded-xl flex items-center justify-center gap-2 cursor-pointer"
-                  >
-                    <AppIcon
-                      kind="ui"
-                      name="cloud_restore"
-                      styleId={settingsIconStyle}
-                      sizePx={18}
-                      theme={theme}
-                    />
-                    <span>{isAr ? 'استعادة النسخة' : 'Restore Backup'}</span>
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <div className="bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/80 rounded-2xl p-4 space-y-3">
-                <div className="flex items-start gap-3">
-                  <AppIcon
-                    kind="ui"
-                    name="cloud_backup"
-                    styleId={settingsIconStyle}
-                    sizePx={30}
-                    theme={theme}
-                  />
-                  <div className="space-y-0.5 flex-1">
-                    <p className="text-xs font-semibold text-slate-900 dark:text-white">
-                      {isAr ? 'النسخ الاحتياطي السحابي عبر Google' : 'Google Cloud Backup'}
-                    </p>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                      {isAr
-                        ? 'سجّل الدخول بحساب Google لحفظ بياناتك واستعادتها بأمان على أي جهاز.'
-                        : 'Sign in with your Google account to securely save and restore your backup on any device.'}
-                    </p>
-                  </div>
-                </div>
-
-                <button
-                  type="button"
-                  disabled={authBusy || backupBusy}
-                  onClick={handleGoogleSignInClick}
-                  className={`w-full h-11 px-4 text-xs font-bold text-white ${theme.accentBg} ${theme.accentBgHover} disabled:opacity-50 rounded-xl flex items-center justify-center gap-2 cursor-pointer transition-colors`}
-                >
-                  <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                    <path
-                      fill="currentColor"
-                      d="M21.35 11.1h-9.17v2.73h6.51c-.33 3.81-3.5 5.44-6.5 5.44C8.36 19.27 5 16.25 5 12c0-4.1 3.2-7.27 7.2-7.27 3.09 0 4.9 1.97 4.9 1.97L19 4.72S16.56 2 12.1 2C6.42 2 2.03 6.8 2.03 12c0 5.05 4.13 10 10.22 10 5.35 0 9.25-3.67 9.25-9.09 0-1.15-.15-1.81-.15-1.81Z"
-                    />
-                  </svg>
-                  <span>
-                    {authBusy || backupBusy
-                      ? isAr
-                        ? 'جاري تسجيل الدخول...'
-                        : 'Signing in...'
-                      : isAr
-                      ? 'تسجيل الدخول بحساب Google'
-                      : 'Sign in with Google'}
-                  </span>
-                </button>
-              </div>
-            )}
-
-            {restoreMsg && (
-              <div className="bg-slate-100 dark:bg-slate-800 text-xs text-slate-800 dark:text-slate-200 rounded-xl p-3">
-                {restoreMsg}
-              </div>
-            )}
-
-            <input
-              ref={backupInputRef}
-              type="file"
-              accept=".json,application/json"
-              onChange={handleBackupRestore}
-              className="hidden"
+            <BackupFilesPanel
+              backupUser={backupUser}
+              rememberedMethod={rememberedAuthMethod}
+              autoBackupEnabled={autoBackupEnabled}
+              lastBackupAt={lastBackupAt}
+              backupBusy={backupBusy}
+              pinConfigured={pinConfigured}
+              pendingQueuedBackup={pendingQueuedBackup}
+              profile={profile}
+              debts={debts}
+              wallets={wallets}
+              theme={theme}
+              lang={lang}
+              settingsIconStyle={settingsIconStyle}
+              onToast={showToast}
+              onRememberMethod={onRememberAuthMethod}
+              onEmailSignIn={onEmailSignIn}
+              onEmailSignUp={onEmailSignUp}
+              onSendPhoneOtp={onSendPhoneOtp}
+              onVerifyPhoneOtp={onVerifyPhoneOtp}
+              onSignInWithGoogle={onSignInWithGoogle}
+              onSwitchAccount={onSwitchAccount}
+              onSignOut={onSignOut}
+              onCreatePin={onCreatePin}
+              onVerifyPin={onVerifyPin}
+              onChangePin={onChangePin}
+              onToggleAutoBackup={onToggleAutoBackup}
+              onBackupNow={onBackupNow}
+              onRestoreFromCloud={onRestoreFromCloud}
+              onRestoreJsonFile={onRestoreJsonFile}
             />
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-              <button
-                type="button"
-                onClick={() => exportFullBackupJSON(profile, debts, wallets)}
-                className="min-h-[44px] px-3 text-xs font-semibold text-slate-800 dark:text-slate-100 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 rounded-xl flex items-center justify-center gap-2 cursor-pointer"
-              >
-                <AppIcon
-                  kind="ui"
-                  name="export_json"
-                  styleId={settingsIconStyle}
-                  sizePx={18}
-                  theme={theme}
-                />
-                <span>{isAr ? 'تصدير نسخة' : 'Export JSON'}</span>
-              </button>
-
-              <button
-                type="button"
-                disabled={restoring}
-                onClick={() => backupInputRef.current?.click()}
-                className="min-h-[44px] px-3 text-xs font-semibold text-slate-800 dark:text-slate-100 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 rounded-xl flex items-center justify-center gap-2 cursor-pointer"
-              >
-                <AppIcon
-                  kind="ui"
-                  name="import_json"
-                  styleId={settingsIconStyle}
-                  sizePx={18}
-                  theme={theme}
-                />
-                <span>{restoring ? '...' : isAr ? 'استرجاع ملف' : 'Restore File'}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => exportDebtsToCSV(debts)}
-                className="min-h-[44px] px-3 text-xs font-semibold text-slate-800 dark:text-slate-100 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 rounded-xl flex items-center justify-center gap-2 cursor-pointer"
-              >
-                <AppIcon
-                  kind="ui"
-                  name="excel"
-                  styleId={settingsIconStyle}
-                  sizePx={18}
-                  theme={theme}
-                />
-                <span>{isAr ? 'ملف Excel' : 'Export CSV'}</span>
-              </button>
-            </div>
-          </section>
           )}
 
           {/* PWA Install */}

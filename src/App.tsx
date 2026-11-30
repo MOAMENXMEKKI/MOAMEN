@@ -1,4 +1,7 @@
 import { MouseEvent as ReactMouseEvent, useCallback, useEffect, useRef, useState } from 'react';
+import { App as CapApp } from '@capacitor/app';
+import { Capacitor, PluginListenerHandle } from '@capacitor/core';
+import { Network } from '@capacitor/network';
 import { Eye, EyeOff } from 'lucide-react';
 import { resolveAvatarSrc } from './data/avatars';
 import {
@@ -35,18 +38,41 @@ import {
 } from './data/wallpapers';
 import { STRINGS, ThemeId, THEMES } from './data/themes';
 import {
+  BackupAuthMethod,
+  cachePinVerifierForOffline,
+  clearCachedPinVerifier,
+  clearQueuedBackupFromPreferences,
+  generatePinSalt,
+  getCachedPinVerifierForOffline,
+  getQueuedBackupFromPreferences,
+  hashPinWithSalt,
+  isNetworkTransportFailure,
+  QueuedBackupRecord,
+  saveQueuedBackupToPreferences,
+  verifyPinHash,
+} from './services/backupSecurity';
+import {
+  buildUserBackupDocument,
   normalizeCurrency,
   parseBackupJSONToState,
   pullUserBackupFromCloud,
+  pushUserBackupPayloadToCloud,
   pushUserBackupToCloud,
+  readUserPinRecord,
   sanitizeDebtInput,
+  saveUserPinRecord,
 } from './services/debtService';
 import {
   BackupAuthUser,
   completeWebGoogleRedirectSignIn,
+  PhoneOtpSession,
+  sendPhoneOtpForBackup,
+  signInWithBackupEmailPassword,
   signInWithGoogleForBackup,
-  signOutGoogleBackup,
+  signOutBackupAuth,
+  signUpWithBackupEmailPassword,
   subscribeBackupAuthState,
+  verifyPhoneOtpForBackup,
 } from './firebase';
 import {
   generateLocalId,
@@ -56,6 +82,7 @@ import {
 } from './services/localStore';
 import {
   FullScreenAlertEventDetail,
+  syncBatteryExemptionCleanup,
   syncScheduledDueNotifications,
 } from './services/notificationService';
 import {
@@ -105,6 +132,11 @@ export default function App() {
   const backupUserRef = useRef<BackupAuthUser | null>(backupUser);
   backupUserRef.current = backupUser;
   const [backupBusy, setBackupBusy] = useState(false);
+  const [pinConfigured, setPinConfigured] = useState<boolean | null>(null);
+  const pinConfiguredRef = useRef<boolean | null>(pinConfigured);
+  pinConfiguredRef.current = pinConfigured;
+  const [pendingQueuedBackup, setPendingQueuedBackup] = useState<QueuedBackupRecord | null>(null);
+  const flushingQueueRef = useRef(false);
   const [dataError, setDataError] = useState<string | null>(null);
   const autoBackupTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -729,24 +761,171 @@ export default function App() {
     return () => window.removeEventListener('moamen:fullscreen-alert', onFullScreenAlert);
   }, []);
 
-  // Sync Firebase Google Sign-In state for backups and complete any pending web redirect sign-in
+  const flushQueuedBackupIfConnected = useCallback(async () => {
+    if (flushingQueueRef.current) return;
+    const activeUser = backupUserRef.current;
+    if (!activeUser?.uid) return;
+
+    const queued = await getQueuedBackupFromPreferences();
+    if (!queued || queued.uid !== activeUser.uid) {
+      setPendingQueuedBackup(queued);
+      return;
+    }
+
+    try {
+      const status = await Network.getStatus();
+      if (!status.connected) return;
+    } catch {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    }
+
+    flushingQueueRef.current = true;
+    try {
+      await pushUserBackupPayloadToCloud(
+        queued.uid,
+        queued.payload as Record<string, unknown>,
+        queued.authSource
+      );
+      await clearQueuedBackupFromPreferences();
+      setPendingQueuedBackup(null);
+      setDataError(null);
+      markBackupDone();
+    } catch (err) {
+      console.error('[Moamen Backup] Queued offline backup flush failed:', err);
+    } finally {
+      flushingQueueRef.current = false;
+    }
+  }, []);
+
+  const refreshPinStatusForUser = useCallback(async (uid: string | null) => {
+    if (!uid) {
+      setPinConfigured(null);
+      pinConfiguredRef.current = null;
+      return;
+    }
+    setPinConfigured(null);
+    pinConfiguredRef.current = null;
+    try {
+      const cloudPin = await readUserPinRecord(uid);
+      if (backupUserRef.current?.uid !== uid) return;
+      if (cloudPin) {
+        await cachePinVerifierForOffline(uid, cloudPin.salt, cloudPin.hash);
+        setPinConfigured(true);
+        pinConfiguredRef.current = true;
+      } else {
+        setPinConfigured(false);
+        pinConfiguredRef.current = false;
+      }
+    } catch (err) {
+      console.error('[Moamen PIN] Failed checking PIN status from cloud:', err);
+      const cached = await getCachedPinVerifierForOffline(uid);
+      if (backupUserRef.current?.uid !== uid) return;
+      if (cached) {
+        setPinConfigured(true);
+        pinConfiguredRef.current = true;
+      } else {
+        setPinConfigured(false);
+        pinConfiguredRef.current = false;
+      }
+    }
+  }, []);
+
+  // Sync Firebase Auth state (JS + Native Phone) + Web redirect completion + offline queue & network listener
   useEffect(() => {
-    const unsubscribe = subscribeBackupAuthState((user) => {
-      setBackupUser(user);
+    let active = true;
+    void getQueuedBackupFromPreferences().then((queued) => {
+      if (active) setPendingQueuedBackup(queued);
     });
+
+    const unsubscribe = subscribeBackupAuthState((user) => {
+      backupUserRef.current = user;
+      setBackupUser(user);
+      if (user?.uid) {
+        void refreshPinStatusForUser(user.uid).then(() => {
+          if (pinConfiguredRef.current === true) {
+            void flushQueuedBackupIfConnected();
+          }
+        });
+      } else {
+        setPinConfigured(null);
+        pinConfiguredRef.current = null;
+      }
+    });
+
     completeWebGoogleRedirectSignIn()
-      .then(async (redirectUser) => {
+      .then((redirectUser) => {
         if (!redirectUser) return;
-        setBackupUser(redirectUser);
         backupUserRef.current = redirectUser;
-        await syncUserAfterGoogleSignIn(redirectUser);
+        setBackupUser(redirectUser);
+        void refreshPinStatusForUser(redirectUser.uid);
       })
       .catch((err) => {
         console.error('[Moamen Auth] Redirect completion error:', err);
       });
-    return () => unsubscribe();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+
+    let netListener: PluginListenerHandle | null = null;
+    void Network.addListener('networkStatusChange', (status) => {
+      if (status.connected) {
+        void flushQueuedBackupIfConnected();
+      }
+    })
+      .then((handle) => {
+        if (!active) {
+          void handle.remove();
+        } else {
+          netListener = handle;
+        }
+      })
+      .catch(() => {});
+
+    const onWindowOnline = () => {
+      void flushQueuedBackupIfConnected();
+    };
+    window.addEventListener('online', onWindowOnline);
+
+    // Clear battery status notification whenever exemption is granted (on start, resume, visibility)
+    const runBatteryCleanup = () => {
+      void syncBatteryExemptionCleanup();
+    };
+    runBatteryCleanup();
+    window.addEventListener('moamen:native-resume', runBatteryCleanup);
+    const onBatteryVis = () => {
+      if (document.visibilityState === 'visible') runBatteryCleanup();
+    };
+    document.addEventListener('visibilitychange', onBatteryVis);
+
+    let appStateHandle: PluginListenerHandle | null = null;
+    if (Capacitor.isNativePlatform()) {
+      void CapApp.addListener('appStateChange', ({ isActive }) => {
+        if (isActive) {
+          runBatteryCleanup();
+          void flushQueuedBackupIfConnected();
+        }
+      })
+        .then((handle) => {
+          if (!active) {
+            void handle.remove();
+          } else {
+            appStateHandle = handle;
+          }
+        })
+        .catch(() => {});
+    }
+
+    return () => {
+      active = false;
+      unsubscribe();
+      window.removeEventListener('online', onWindowOnline);
+      window.removeEventListener('moamen:native-resume', runBatteryCleanup);
+      document.removeEventListener('visibilitychange', onBatteryVis);
+      if (netListener) {
+        void netListener.remove().catch(() => {});
+      }
+      if (appStateHandle) {
+        void appStateHandle.remove().catch(() => {});
+      }
+    };
+  }, [flushQueuedBackupIfConnected, refreshPinStatusForUser]);
 
   // Clean up pending debounced auto-backup timer on unmount
   useEffect(() => {
@@ -758,26 +937,61 @@ export default function App() {
   }, []);
 
   function scheduleAutoBackup() {
-    const uid = backupUserRef.current?.uid;
-    if (!uid || !stateRef.current.autoBackupEnabled) return;
+    const activeUser = backupUserRef.current;
+    if (!activeUser?.uid || !stateRef.current.autoBackupEnabled || pinConfiguredRef.current !== true) {
+      return;
+    }
 
     if (autoBackupTimerRef.current) {
       clearTimeout(autoBackupTimerRef.current);
     }
 
-    autoBackupTimerRef.current = setTimeout(() => {
+    autoBackupTimerRef.current = setTimeout(async () => {
       autoBackupTimerRef.current = null;
-      const activeUid = backupUserRef.current?.uid;
+      const latestUser = backupUserRef.current;
       const latest = stateRef.current;
-      if (!activeUid || !latest.autoBackupEnabled) return;
-      pushUserBackupToCloud(activeUid, latest)
-        .then(() => {
-          setDataError(null);
-          markBackupDone();
-        })
-        .catch((err) => {
-          console.error('[Moamen Backup] Auto backup sync error:', err);
-        });
+      if (!latestUser?.uid || !latest.autoBackupEnabled || pinConfiguredRef.current !== true) return;
+
+      const payload = buildUserBackupDocument(latestUser.uid, latest);
+      let connected = true;
+      try {
+        const net = await Network.getStatus();
+        connected = net.connected;
+      } catch {
+        connected = typeof navigator === 'undefined' ? true : navigator.onLine !== false;
+      }
+
+      if (!connected) {
+        const queuedRecord: QueuedBackupRecord = {
+          uid: latestUser.uid,
+          queuedAt: new Date().toISOString(),
+          authSource: latestUser.authSource,
+          payload,
+        };
+        await saveQueuedBackupToPreferences(queuedRecord);
+        setPendingQueuedBackup(queuedRecord);
+        return;
+      }
+
+      try {
+        await pushUserBackupPayloadToCloud(latestUser.uid, payload, latestUser.authSource);
+        await clearQueuedBackupFromPreferences();
+        setPendingQueuedBackup(null);
+        setDataError(null);
+        markBackupDone();
+      } catch (err) {
+        console.error('[Moamen Backup] Auto backup sync error:', err);
+        if (isNetworkTransportFailure(err)) {
+          const queuedRecord: QueuedBackupRecord = {
+            uid: latestUser.uid,
+            queuedAt: new Date().toISOString(),
+            authSource: latestUser.authSource,
+            payload,
+          };
+          await saveQueuedBackupToPreferences(queuedRecord);
+          setPendingQueuedBackup(queuedRecord);
+        }
+      }
     }, 700);
   }
 
@@ -1327,52 +1541,60 @@ export default function App() {
     scheduleAutoBackup();
   }
 
-  // --- Google Sign-In Cloud Backup Handlers (users/{uid}/backups/latest) ---
+  // --- Cloud Backup Auth, Mandatory Secret PIN & Offline Queue Handlers ---
 
-  async function syncUserAfterGoogleSignIn(user: BackupAuthUser): Promise<{ email: string | null; restored: boolean }> {
+  function handleRememberAuthMethod(method: BackupAuthMethod) {
+    commitState((prev) => ({
+      ...prev,
+      backupAuthMethod: method,
+    }));
+  }
+
+  async function syncAfterAuthenticated(user: BackupAuthUser): Promise<{ restored: boolean }> {
+    backupUserRef.current = user;
+    setBackupUser(user);
+    await refreshPinStatusForUser(user.uid);
+    // Keep any cloud restore/upload gated behind Secret PIN verification or creation
+    return { restored: false };
+  }
+
+  async function handleEmailSignIn(email: string, password: string): Promise<{ restored: boolean }> {
     setBackupBusy(true);
     try {
-      const localState = commitState((prev) => ({
-        ...prev,
-        autoBackupEnabled: true,
-      }));
+      const user = await signInWithBackupEmailPassword(email, password);
+      return await syncAfterAuthenticated(user);
+    } finally {
+      setBackupBusy(false);
+    }
+  }
 
-      const localHasData =
-        localState.debts.length > 0 ||
-        localState.wallets.some((w) => w.balance > 0 || w.isHidden) ||
-        localState.walletTxs.length > 0;
+  async function handleEmailSignUp(email: string, password: string): Promise<{ restored: boolean }> {
+    setBackupBusy(true);
+    try {
+      const user = await signUpWithBackupEmailPassword(email, password);
+      return await syncAfterAuthenticated(user);
+    } finally {
+      setBackupBusy(false);
+    }
+  }
 
-      const cloud = await pullUserBackupFromCloud(user.uid);
-      let restored = false;
+  async function handleSendPhoneOtp(phoneE164: string): Promise<PhoneOtpSession> {
+    setBackupBusy(true);
+    try {
+      return await sendPhoneOtpForBackup(phoneE164, 'moamen-phone-recaptcha');
+    } finally {
+      setBackupBusy(false);
+    }
+  }
 
-      if (cloud.hasCloudData && !localHasData) {
-        restored = true;
-        commitState((prev) => ({
-          ...prev,
-          profile: cloud.profile ? { ...cloud.profile, uid: 'local' } : prev.profile,
-          debts: cloud.debts,
-          paymentsByDebt: cloud.paymentsByDebt,
-          chargesByDebt: cloud.chargesByDebt,
-          wallets: cloud.wallets,
-          walletTxs: cloud.walletTxs,
-          deletedDebtIds: [],
-          deletedWalletTxIds: [],
-          autoBackupEnabled: true,
-          lastBackupAt: new Date().toISOString(),
-        }));
-      } else {
-        await pushUserBackupToCloud(user.uid, localState);
-        commitState((prev) => ({
-          ...prev,
-          deletedDebtIds: [],
-          deletedWalletTxIds: [],
-          autoBackupEnabled: true,
-          lastBackupAt: new Date().toISOString(),
-        }));
-      }
-
-      setDataError(null);
-      return { email: user.email || user.displayName, restored };
+  async function handleVerifyPhoneOtp(
+    session: PhoneOtpSession,
+    otpCode: string
+  ): Promise<{ restored: boolean }> {
+    setBackupBusy(true);
+    try {
+      const user = await verifyPhoneOtpForBackup(session, otpCode);
+      return await syncAfterAuthenticated(user);
     } finally {
       setBackupBusy(false);
     }
@@ -1383,33 +1605,68 @@ export default function App() {
     try {
       const user = await signInWithGoogleForBackup(false);
       if (!user) return null; // Redirect flow navigated away
-      setBackupUser(user);
-      backupUserRef.current = user;
-      return await syncUserAfterGoogleSignIn(user);
+      await syncAfterAuthenticated(user);
+      return { email: user.email || user.displayName, restored: false };
     } finally {
       setBackupBusy(false);
     }
   }
 
-  async function handleGoogleSwitchAccount(): Promise<{ email: string | null; restored: boolean } | null> {
-    setBackupBusy(true);
-    try {
-      const user = await signInWithGoogleForBackup(true);
-      if (!user) return null; // Redirect flow navigated away
-      setBackupUser(user);
-      backupUserRef.current = user;
-      return await syncUserAfterGoogleSignIn(user);
-    } finally {
-      setBackupBusy(false);
+  async function handleCreatePin(newPin: string): Promise<void> {
+    const uid = backupUserRef.current?.uid;
+    if (!uid) {
+      const err = new Error('auth/not-signed-in') as Error & { code: string };
+      err.code = 'auth/not-signed-in';
+      throw err;
     }
+    const salt = generatePinSalt();
+    const hash = await hashPinWithSalt(newPin, salt);
+    await saveUserPinRecord(uid, salt, hash);
+    await cachePinVerifierForOffline(uid, salt, hash);
+    setPinConfigured(true);
+    pinConfiguredRef.current = true;
+    await flushQueuedBackupIfConnected();
+  }
+
+  async function handleVerifyPin(pin: string): Promise<boolean> {
+    const uid = backupUserRef.current?.uid;
+    if (!uid) {
+      const err = new Error('auth/not-signed-in') as Error & { code: string };
+      err.code = 'auth/not-signed-in';
+      throw err;
+    }
+    let verifier: { salt: string; hash: string } | null = null;
+    try {
+      const cloudPin = await readUserPinRecord(uid);
+      if (cloudPin) {
+        verifier = { salt: cloudPin.salt, hash: cloudPin.hash };
+        await cachePinVerifierForOffline(uid, cloudPin.salt, cloudPin.hash);
+      }
+    } catch (err) {
+      if (isNetworkTransportFailure(err)) {
+        verifier = await getCachedPinVerifierForOffline(uid);
+        if (!verifier) throw err;
+      } else {
+        throw err;
+      }
+    }
+    if (!verifier) return false;
+    return verifyPinHash(pin, verifier.salt, verifier.hash);
+  }
+
+  async function handleChangePin(currentPin: string, newPin: string): Promise<boolean> {
+    const valid = await handleVerifyPin(currentPin);
+    if (!valid) return false;
+    await handleCreatePin(newPin);
+    return true;
   }
 
   function handleToggleAutoBackup(enabled: boolean) {
     const next = commitState((prev) => ({ ...prev, autoBackupEnabled: enabled }));
-    const uid = backupUserRef.current?.uid;
-    if (enabled && uid) {
+    const activeUser = backupUserRef.current;
+    if (enabled && activeUser?.uid && pinConfiguredRef.current === true) {
       setBackupBusy(true);
-      pushUserBackupToCloud(uid, next)
+      pushUserBackupToCloud(activeUser.uid, next)
         .then(() => {
           setDataError(null);
           markBackupDone();
@@ -1419,16 +1676,71 @@ export default function App() {
     }
   }
 
-  async function handleBackupNow() {
-    const uid = backupUserRef.current?.uid;
-    if (!uid) {
-      throw new Error('auth/not-signed-in');
+  async function handleBackupNow(): Promise<{ status: 'synced' | 'queued'; message: string }> {
+    const activeUser = backupUserRef.current;
+    if (!activeUser?.uid) {
+      const err = new Error('auth/not-signed-in') as Error & { code: string };
+      err.code = 'auth/not-signed-in';
+      throw err;
     }
+
+    const payload = buildUserBackupDocument(activeUser.uid, stateRef.current);
+    const isAr = (stateRef.current.profile.language || 'ar') === 'ar';
+
+    let connected = true;
+    try {
+      const net = await Network.getStatus();
+      connected = net.connected;
+    } catch {
+      connected = typeof navigator === 'undefined' ? true : navigator.onLine !== false;
+    }
+
+    if (!connected) {
+      const queuedRecord: QueuedBackupRecord = {
+        uid: activeUser.uid,
+        queuedAt: new Date().toISOString(),
+        authSource: activeUser.authSource,
+        payload,
+      };
+      await saveQueuedBackupToPreferences(queuedRecord);
+      setPendingQueuedBackup(queuedRecord);
+      return {
+        status: 'queued',
+        message: isAr
+          ? 'لا يوجد اتصال بالإنترنت حالياً. تم حفظ النسخة الاحتياطية محلياً وسيتم رفعها تلقائياً عند عودة الشبكة.'
+          : 'You are currently offline. Backup was saved locally and will upload automatically when online.',
+      };
+    }
+
     setBackupBusy(true);
     try {
-      await pushUserBackupToCloud(uid, stateRef.current);
+      await pushUserBackupPayloadToCloud(activeUser.uid, payload, activeUser.authSource);
+      await clearQueuedBackupFromPreferences();
+      setPendingQueuedBackup(null);
       setDataError(null);
       markBackupDone();
+      return {
+        status: 'synced',
+        message: isAr ? 'تم حفظ النسخة الاحتياطية بنجاح' : 'Backup saved successfully',
+      };
+    } catch (err) {
+      if (isNetworkTransportFailure(err)) {
+        const queuedRecord: QueuedBackupRecord = {
+          uid: activeUser.uid,
+          queuedAt: new Date().toISOString(),
+          authSource: activeUser.authSource,
+          payload,
+        };
+        await saveQueuedBackupToPreferences(queuedRecord);
+        setPendingQueuedBackup(queuedRecord);
+        return {
+          status: 'queued',
+          message: isAr
+            ? 'تعذر الوصول للخادم الآن. تم حفظ النسخة محلياً وسيتم رفعها تلقائياً عند عودة الإنترنت.'
+            : 'Network unavailable during upload. Backup queued locally and will upload automatically.',
+        };
+      }
+      throw err;
     } finally {
       setBackupBusy(false);
     }
@@ -1437,7 +1749,9 @@ export default function App() {
   async function handleRestoreFromCloud(): Promise<boolean> {
     const uid = backupUserRef.current?.uid;
     if (!uid) {
-      throw new Error('auth/not-signed-in');
+      const err = new Error('auth/not-signed-in') as Error & { code: string };
+      err.code = 'auth/not-signed-in';
+      throw err;
     }
     setBackupBusy(true);
     try {
@@ -1474,14 +1788,34 @@ export default function App() {
     };
   }
 
-  async function handleGoogleSignOut(): Promise<void> {
+  async function handleSignOut(): Promise<void> {
     if (autoBackupTimerRef.current) {
       clearTimeout(autoBackupTimerRef.current);
       autoBackupTimerRef.current = null;
     }
-    await signOutGoogleBackup();
+    await signOutBackupAuth();
+    await clearCachedPinVerifier();
+    await clearQueuedBackupFromPreferences();
+    setPendingQueuedBackup(null);
+    setPinConfigured(null);
+    pinConfiguredRef.current = null;
     backupUserRef.current = null;
     setBackupUser(null);
+  }
+
+  async function handleSwitchAccount(): Promise<void> {
+    if (backupUserRef.current?.providerId === 'google.com') {
+      setBackupBusy(true);
+      try {
+        const user = await signInWithGoogleForBackup(true);
+        if (!user) return;
+        await syncAfterAuthenticated(user);
+      } finally {
+        setBackupBusy(false);
+      }
+      return;
+    }
+    await handleSignOut();
   }
 
   function openAddModal() {
@@ -1760,6 +2094,7 @@ export default function App() {
                   {tabId === 'wallets' && (
                     <WalletsView
                       wallets={wallets}
+                      debts={debts}
                       transactions={walletTxs}
                       loading={false}
                       defaultCurrency={profile.defaultCurrency}
@@ -1948,9 +2283,12 @@ export default function App() {
       <SettingsModal
         isOpen={settingsOpen}
         backupUser={backupUser}
+        rememberedAuthMethod={appState.backupAuthMethod || 'email'}
         autoBackupEnabled={autoBackupEnabled}
         lastBackupAt={lastBackupAt}
         backupBusy={backupBusy}
+        pinConfigured={pinConfigured}
+        pendingQueuedBackup={pendingQueuedBackup}
         profile={profile}
         debts={debts}
         wallets={wallets}
@@ -1961,13 +2299,21 @@ export default function App() {
         effectiveAppIconId={effectiveAppIconId}
         onClose={() => setSettingsOpen(false)}
         onUpdateProfile={handleUpdateProfile}
+        onRememberAuthMethod={handleRememberAuthMethod}
+        onEmailSignIn={handleEmailSignIn}
+        onEmailSignUp={handleEmailSignUp}
+        onSendPhoneOtp={handleSendPhoneOtp}
+        onVerifyPhoneOtp={handleVerifyPhoneOtp}
         onSignInWithGoogle={handleGoogleSignIn}
-        onSwitchGoogleAccount={handleGoogleSwitchAccount}
+        onSwitchAccount={handleSwitchAccount}
+        onSignOut={handleSignOut}
+        onCreatePin={handleCreatePin}
+        onVerifyPin={handleVerifyPin}
+        onChangePin={handleChangePin}
         onToggleAutoBackup={handleToggleAutoBackup}
         onBackupNow={handleBackupNow}
         onRestoreFromCloud={handleRestoreFromCloud}
         onRestoreJsonFile={handleRestoreJsonFile}
-        onSignOutGoogle={handleGoogleSignOut}
       />
 
       <FullScreenAlertOverlay

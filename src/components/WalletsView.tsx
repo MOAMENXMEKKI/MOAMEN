@@ -31,6 +31,7 @@ import {
 import { ThemeConfig } from '../data/themes';
 import {
   Currency,
+  DebtRecord,
   formatDisplayMoney,
   formatMoney,
   isBuiltinWalletType,
@@ -40,11 +41,13 @@ import {
   WalletTxType,
   WalletType,
 } from '../types/debt';
+import { computeNetWorthSummary } from '../services/debtService';
 import { AppIcon } from './AppIcon';
 import { MoneyActionIcon, WalletHeroIcon, WalletLogo } from './WalletLogos';
 
 interface WalletsViewProps {
   wallets: WalletRecord[];
+  debts?: DebtRecord[];
   transactions: WalletTransaction[];
   loading: boolean;
   defaultCurrency: Currency;
@@ -117,6 +120,7 @@ function parseDecimalAmount(raw: string): number {
 /** Wallet page: English only, two actions (Add Money / Withdraw Money) + history. */
 export function WalletsView({
   wallets,
+  debts = [],
   transactions,
   loading,
   defaultCurrency,
@@ -247,6 +251,7 @@ export function WalletsView({
   const hiddenWallets = wallets.filter((w) => w.isHidden);
   const visibleTypes = new Set(visibleWallets.map((w) => w.walletType));
   const totalAvailable = visibleWallets.reduce((acc, w) => roundMoney(acc + w.balance), 0);
+  const netWorthSummary = computeNetWorthSummary(wallets, debts);
   const history = transactions.filter((tx) => visibleTypes.has(tx.walletType)).slice(0, 50);
 
   const partialFilteredTxs = transactions.filter((tx) => {
@@ -380,6 +385,83 @@ export function WalletsView({
             <span>{hideAmounts ? 'Show' : 'Hide'}</span>
           </button>
         )}
+      </div>
+
+      {/* Net Worth card ("صافي حسابي") */}
+      <div
+        dir="rtl"
+        className={`${panelSurface} border border-slate-200/80 dark:border-slate-800 rounded-3xl ${scaleCfg.panelPadClass} shadow-[0_6px_28px_-8px_rgba(15,23,42,0.07)] space-y-3 text-right`}
+      >
+        <div className="flex items-center justify-between gap-3">
+          <div className="min-w-0 space-y-0.5">
+            <p className="text-sm font-bold text-slate-700 dark:text-slate-200">
+              صافي حسابي
+            </p>
+            <p
+              dir="ltr"
+              className={`${scaleCfg.heroAmountClass} font-extrabold font-mono-num tracking-tight truncate text-right ${
+                netWorthSummary.netWorth >= 0
+                  ? 'text-emerald-600 dark:text-emerald-400'
+                  : 'text-red-600 dark:text-red-400'
+              }`}
+            >
+              {hideAmounts
+                ? formatDisplayMoney(0, defaultCurrency, true)
+                : `${netWorthSummary.netWorth < 0 ? '−' : ''}${formatDisplayMoney(
+                    Math.abs(netWorthSummary.netWorth),
+                    defaultCurrency,
+                    false
+                  )}`}
+            </p>
+          </div>
+          <span
+            className={`px-2.5 py-1 rounded-xl text-[11px] font-bold shrink-0 ${
+              netWorthSummary.netWorth >= 0
+                ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200/70 dark:border-emerald-800/70'
+                : 'bg-red-50 dark:bg-red-950/50 text-red-700 dark:text-red-300 border border-red-200/70 dark:border-red-800/70'
+            }`}
+          >
+            {netWorthSummary.netWorth >= 0 ? 'موجب' : 'سالب'}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-3 gap-2 pt-2.5 border-t border-slate-100 dark:border-slate-800">
+          <div className="rounded-2xl bg-slate-50/90 dark:bg-slate-800/60 px-2.5 py-2 space-y-0.5 min-w-0">
+            <p className="text-[10.5px] font-medium text-slate-500 dark:text-slate-400 truncate">
+              مجموع المحافظ
+            </p>
+            <p
+              dir="ltr"
+              className="text-xs font-bold text-slate-900 dark:text-white font-mono-num truncate text-right"
+            >
+              {formatDisplayMoney(netWorthSummary.walletsTotal, defaultCurrency, hideAmounts)}
+            </p>
+          </div>
+
+          <div className="rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/30 px-2.5 py-2 space-y-0.5 min-w-0">
+            <p className="text-[10.5px] font-medium text-emerald-700 dark:text-emerald-300 truncate">
+              لي عند الناس
+            </p>
+            <p
+              dir="ltr"
+              className="text-xs font-bold text-emerald-700 dark:text-emerald-400 font-mono-num truncate text-right"
+            >
+              {formatDisplayMoney(netWorthSummary.owedToMe, defaultCurrency, hideAmounts)}
+            </p>
+          </div>
+
+          <div className="rounded-2xl bg-red-50/70 dark:bg-red-950/30 px-2.5 py-2 space-y-0.5 min-w-0">
+            <p className="text-[10.5px] font-medium text-red-700 dark:text-red-300 truncate">
+              عليّ للناس
+            </p>
+            <p
+              dir="ltr"
+              className="text-xs font-bold text-red-600 dark:text-red-400 font-mono-num truncate text-right"
+            >
+              {formatDisplayMoney(netWorthSummary.iOwe, defaultCurrency, hideAmounts)}
+            </p>
+          </div>
+        </div>
       </div>
 
       {/* Wallet cards */}

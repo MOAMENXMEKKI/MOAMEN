@@ -1287,6 +1287,8 @@ export interface MoamenNativeBridge {
   openExactAlarmSettings?: () => void;
   requestIgnoreBatteryOptimizations?: () => void;
   openFullScreenIntentSettings?: () => void;
+  openAppNotificationSettings?: () => void;
+  clearBatteryStatusNotificationIfExempt?: () => void;
   previewNotificationTone?: (tone: string) => void;
   scheduleDueNotifications?: (payloadJson: string) => void;
   scheduleTestAlarm?: (

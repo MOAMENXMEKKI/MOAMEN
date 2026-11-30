@@ -48,7 +48,8 @@ import {
 } from '../data/customization';
 import { sanitizePageWallpaperChoice, sanitizeWallpaperId } from '../data/wallpapers';
 import { AppLanguage, ThemeId, THEMES } from '../data/themes';
-import { db, handleFirestoreError, OperationType } from '../firebase';
+import firebaseConfig from '../../firebase-applet-config.json';
+import { auth, db, getBackupIdToken, handleFirestoreError, OperationType } from '../firebase';
 import {
   ChargeInput,
   ChargeRecord,
@@ -58,6 +59,7 @@ import {
   DebtRecord,
   deriveDebtStatus,
   FIELD_LIMITS,
+  getRemainingAmount,
   HesabatyBackupPayload,
   isBuiltinWalletType,
   PaymentInput,
@@ -1464,32 +1466,279 @@ function buildSanitizedVaultFields(state: LocalAppState) {
   };
 }
 
+type FirestoreRestValue =
+  | { nullValue: null }
+  | { booleanValue: boolean }
+  | { integerValue: string }
+  | { doubleValue: number }
+  | { timestampValue: string }
+  | { stringValue: string }
+  | { arrayValue: { values?: FirestoreRestValue[] } }
+  | { mapValue: { fields?: Record<string, FirestoreRestValue> } };
+
+function toFirestoreRestValue(val: unknown): FirestoreRestValue {
+  if (val === null || val === undefined) {
+    return { nullValue: null };
+  }
+  if (typeof val === 'boolean') {
+    return { booleanValue: val };
+  }
+  if (typeof val === 'number') {
+    if (!Number.isFinite(val)) return { doubleValue: 0 };
+    return Number.isInteger(val) && Math.abs(val) <= Number.MAX_SAFE_INTEGER
+      ? { integerValue: String(val) }
+      : { doubleValue: val };
+  }
+  if (typeof val === 'string') {
+    return { stringValue: val };
+  }
+  if (val instanceof Date) {
+    return { timestampValue: val.toISOString() };
+  }
+  if (Array.isArray(val)) {
+    return { arrayValue: { values: val.map((item) => toFirestoreRestValue(item)) } };
+  }
+  if (typeof val === 'object') {
+    const obj = val as Record<string, unknown>;
+    const fields: Record<string, FirestoreRestValue> = {};
+    for (const [k, v] of Object.entries(obj)) {
+      if (v === undefined) continue;
+      fields[k] = toFirestoreRestValue(v);
+    }
+    return { mapValue: { fields } };
+  }
+  return { stringValue: String(val) };
+}
+
+function fromFirestoreRestValue(val: FirestoreRestValue | undefined): unknown {
+  if (!val) return undefined;
+  if ('nullValue' in val) return null;
+  if ('booleanValue' in val) return val.booleanValue;
+  if ('integerValue' in val) return Number(val.integerValue);
+  if ('doubleValue' in val) return val.doubleValue;
+  if ('timestampValue' in val) return val.timestampValue;
+  if ('stringValue' in val) return val.stringValue;
+  if ('arrayValue' in val) {
+    return (val.arrayValue.values || []).map((item) => fromFirestoreRestValue(item));
+  }
+  if ('mapValue' in val) {
+    const out: Record<string, unknown> = {};
+    const fields = val.mapValue.fields || {};
+    for (const [k, v] of Object.entries(fields)) {
+      out[k] = fromFirestoreRestValue(v);
+    }
+    return out;
+  }
+  return undefined;
+}
+
+function firestoreRestDocumentUrl(docPath: string): string {
+  const encodedDb = encodeURIComponent(firebaseConfig.firestoreDatabaseId || '(default)');
+  const cleanPath = docPath.replace(/^\/+/, '');
+  return `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/${encodedDb}/documents/${cleanPath}`;
+}
+
+function mapRestErrorCode(httpStatus: number, restStatus?: string): string {
+  const normalized = (restStatus || '').toUpperCase();
+  if (normalized === 'PERMISSION_DENIED' || httpStatus === 403) return 'permission-denied';
+  if (normalized === 'UNAUTHENTICATED' || httpStatus === 401) return 'unauthenticated';
+  if (normalized === 'NOT_FOUND' || httpStatus === 404) return 'not-found';
+  if (normalized === 'UNAVAILABLE' || httpStatus === 503) return 'unavailable';
+  if (normalized === 'DEADLINE_EXCEEDED' || httpStatus === 504) return 'deadline-exceeded';
+  return normalized ? normalized.toLowerCase().replace(/_/g, '-') : `firestore/http-${httpStatus}`;
+}
+
+async function createRestCodedError(res: Response): Promise<Error & { code: string }> {
+  let msg = `Firestore HTTP ${res.status}`;
+  let restStatus = '';
+  try {
+    const body = (await res.json()) as {
+      error?: { message?: string; status?: string };
+    };
+    if (body?.error?.message) msg = body.error.message;
+    if (body?.error?.status) restStatus = body.error.status;
+  } catch {
+    // Ignore invalid JSON body
+  }
+  const err = new Error(msg) as Error & { code: string };
+  err.code = mapRestErrorCode(res.status, restStatus);
+  return err;
+}
+
+async function firestoreRestGetDoc(
+  uid: string,
+  docPath: string
+): Promise<Record<string, unknown> | null> {
+  const token = await getBackupIdToken(uid, false);
+  const url = firestoreRestDocumentUrl(docPath);
+  const res = await fetch(url, {
+    method: 'GET',
+    headers: {
+      Authorization: `Bearer ${token}`,
+    },
+  });
+  if (res.status === 404) {
+    return null;
+  }
+  if (!res.ok) {
+    throw await createRestCodedError(res);
+  }
+  const json = (await res.json()) as { fields?: Record<string, FirestoreRestValue> };
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(json.fields || {})) {
+    out[k] = fromFirestoreRestValue(v);
+  }
+  return out;
+}
+
+async function firestoreRestSetDoc(
+  uid: string,
+  docPath: string,
+  data: Record<string, unknown>
+): Promise<void> {
+  const token = await getBackupIdToken(uid, false);
+  const url = firestoreRestDocumentUrl(docPath);
+  const fields: Record<string, FirestoreRestValue> = {};
+  for (const [k, v] of Object.entries(data)) {
+    if (v === undefined) continue;
+    fields[k] = toFirestoreRestValue(v);
+  }
+  const res = await fetch(url, {
+    method: 'PATCH',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ fields }),
+  });
+  if (!res.ok) {
+    throw await createRestCodedError(res);
+  }
+}
+
+export interface UserPinRecord {
+  salt: string;
+  hash: string;
+  algorithm: 'sha256-salted-v1';
+  updatedAt?: unknown;
+}
+
+export async function readUserPinRecord(uid: string): Promise<UserPinRecord | null> {
+  if (!uid) {
+    const err = new Error('auth/not-signed-in') as Error & { code: string };
+    err.code = 'auth/not-signed-in';
+    throw err;
+  }
+  const path = `users/${uid}/security/pin`;
+  try {
+    let data: Record<string, unknown> | null = null;
+    if (auth.currentUser?.uid === uid) {
+      const snap = await getDocFromServer(doc(db, 'users', uid, 'security', 'pin'));
+      data = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
+    } else {
+      data = await firestoreRestGetDoc(uid, path);
+    }
+    if (!data) return null;
+    if (typeof data.salt !== 'string' || typeof data.hash !== 'string' || !data.salt || !data.hash) {
+      return null;
+    }
+    return {
+      salt: data.salt,
+      hash: data.hash,
+      algorithm: 'sha256-salted-v1',
+      updatedAt: data.updatedAt,
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, path);
+  }
+}
+
+export async function saveUserPinRecord(
+  uid: string,
+  salt: string,
+  hash: string
+): Promise<void> {
+  if (!uid) {
+    const err = new Error('auth/not-signed-in') as Error & { code: string };
+    err.code = 'auth/not-signed-in';
+    throw err;
+  }
+  const path = `users/${uid}/security/pin`;
+  try {
+    if (auth.currentUser?.uid === uid) {
+      await setDoc(doc(db, 'users', uid, 'security', 'pin'), {
+        uid,
+        salt,
+        hash,
+        algorithm: 'sha256-salted-v1',
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await firestoreRestSetDoc(uid, path, {
+        uid,
+        salt,
+        hash,
+        algorithm: 'sha256-salted-v1',
+        updatedAt: new Date().toISOString(),
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export function buildUserBackupDocument(
+  uid: string,
+  state: LocalAppState
+): Record<string, unknown> {
+  const fields = buildSanitizedVaultFields(state);
+  return {
+    uid,
+    version: 2,
+    ...fields,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+export async function pushUserBackupPayloadToCloud(
+  uid: string,
+  payload: Record<string, unknown>,
+  authSourceHint?: 'js' | 'native'
+): Promise<void> {
+  if (!uid) {
+    const err = new Error('auth/not-signed-in') as Error & { code: string };
+    err.code = 'auth/not-signed-in';
+    throw err;
+  }
+  const path = `users/${uid}/backups/latest`;
+  try {
+    if (auth.currentUser?.uid === uid && authSourceHint !== 'native') {
+      await setDoc(doc(db, 'users', uid, 'backups', 'latest'), {
+        ...payload,
+        uid,
+        version: 2,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await firestoreRestSetDoc(uid, path, {
+        ...payload,
+        uid,
+        version: 2,
+        updatedAt: new Date().toISOString(),
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
 /** Saves the current local app state into Firestore users/{uid}/backups/latest. */
 export async function pushUserBackupToCloud(
   uid: string,
   state: LocalAppState
 ): Promise<void> {
-  if (!uid) {
-    throw new Error('auth/not-signed-in');
-  }
-  const path = `users/${uid}/backups/latest`;
-  const ref = doc(db, 'users', uid, 'backups', 'latest');
-  const fields = buildSanitizedVaultFields(state);
-
-  try {
-    await setDoc(
-      ref,
-      {
-        uid,
-        version: 2,
-        ...fields,
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, path);
-  }
+  const payload = buildUserBackupDocument(uid, state);
+  await pushUserBackupPayloadToCloud(uid, payload);
 }
 
 /** Pulls an existing cloud backup snapshot from Firestore users/{uid}/backups/latest. */
@@ -1503,14 +1752,23 @@ export async function pullUserBackupFromCloud(uid: string): Promise<{
   walletTxs: WalletTransaction[];
 }> {
   if (!uid) {
-    throw new Error('auth/not-signed-in');
+    const err = new Error('auth/not-signed-in') as Error & { code: string };
+    err.code = 'auth/not-signed-in';
+    throw err;
   }
   const path = `users/${uid}/backups/latest`;
-  const ref = doc(db, 'users', uid, 'backups', 'latest');
 
   try {
-    const snap = await getDocFromServer(ref);
-    if (!snap.exists()) {
+    let data: Record<string, unknown> | null = null;
+    if (auth.currentUser?.uid === uid) {
+      const ref = doc(db, 'users', uid, 'backups', 'latest');
+      const snap = await getDocFromServer(ref);
+      data = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
+    } else {
+      data = await firestoreRestGetDoc(uid, path);
+    }
+
+    if (!data) {
       return {
         hasCloudData: false,
         debts: [],
@@ -1520,8 +1778,6 @@ export async function pullUserBackupFromCloud(uid: string): Promise<{
         walletTxs: [],
       };
     }
-
-    const data = snap.data() as Record<string, unknown>;
     const rawProfile = (data.profile && typeof data.profile === 'object'
       ? data.profile
       : {}) as Partial<UserProfile>;
@@ -1679,6 +1935,41 @@ export async function pullUserBackupFromCloud(uid: string): Promise<{
   } catch (err) {
     handleFirestoreError(err, OperationType.GET, path);
   }
+}
+
+export interface NetWorthSummary {
+  walletsTotal: number;
+  owedToMe: number;
+  iOwe: number;
+  netWorth: number;
+}
+
+export function computeNetWorthSummary(
+  wallets: WalletRecord[],
+  debts: DebtRecord[]
+): NetWorthSummary {
+  const walletsTotal = wallets.reduce(
+    (acc, w) => roundMoney(acc + (Number(w.balance) || 0)),
+    0
+  );
+  let owedToMe = 0;
+  let iOwe = 0;
+  for (const debt of debts) {
+    if (debt.status === 'محصل') continue;
+    const remaining = getRemainingAmount(debt);
+    if (remaining <= 0) continue;
+    if (debt.direction === 'payable') {
+      iOwe = roundMoney(iOwe + remaining);
+    } else {
+      owedToMe = roundMoney(owedToMe + remaining);
+    }
+  }
+  return {
+    walletsTotal,
+    owedToMe,
+    iOwe,
+    netWorth: roundMoney(walletsTotal + owedToMe - iOwe),
+  };
 }
 
 export type { ChargeInput, PaymentInput, WalletTxType };

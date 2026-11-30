@@ -35,6 +35,7 @@ export interface LocalAppState {
   deletedWalletTxIds: string[];
   autoBackupEnabled: boolean;
   lastBackupAt: string | null;
+  backupAuthMethod?: 'email' | 'phone' | 'google';
 }
 
 export function generateLocalId(prefix: string): string {
@@ -193,6 +194,12 @@ export function loadLocalState(): LocalAppState {
       autoBackupEnabled:
         typeof parsed.autoBackupEnabled === 'boolean' ? parsed.autoBackupEnabled : true,
       lastBackupAt: typeof parsed.lastBackupAt === 'string' ? parsed.lastBackupAt : null,
+      backupAuthMethod:
+        parsed.backupAuthMethod === 'email' ||
+        parsed.backupAuthMethod === 'phone' ||
+        parsed.backupAuthMethod === 'google'
+          ? parsed.backupAuthMethod
+          : undefined,
     };
   } catch {
     return fallback;

@@ -1068,6 +1068,40 @@ ${aliasRowsJava}
         });
     }
 
+    @Override
+    public void onResume() {
+        super.onResume();
+        clearBatteryStatusNotificationIfExempt();
+        try {
+            WebView webView = getBridge() != null ? getBridge().getWebView() : null;
+            if (webView != null) {
+                webView.evaluateJavascript(
+                    "(function(){ try { window.dispatchEvent(new Event('moamen:native-resume')); } catch(e) {} })()",
+                    null
+                );
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void clearBatteryStatusNotificationIfExempt() {
+        try {
+            boolean ignoringBattery = true;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+                ignoringBattery = pm == null || pm.isIgnoringBatteryOptimizations(getPackageName());
+            }
+            if (ignoringBattery) {
+                NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+                if (nm != null) {
+                    nm.cancel(990003);
+                    nm.cancel("moamen_battery_status", 990003);
+                }
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
     private void applyRefreshRate(int targetHz) {
         final float desired = (targetHz == 60 || targetHz == 90 || targetHz == 120) ? (float) targetHz : 120f;
         runOnUiThread(() -> {
@@ -1130,6 +1164,9 @@ ${aliasRowsJava}
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
                 ignoringBattery = pm == null || pm.isIgnoringBatteryOptimizations(getPackageName());
+            }
+            if (ignoringBattery) {
+                clearBatteryStatusNotificationIfExempt();
             }
             if (Build.VERSION.SDK_INT >= 34) {
                 NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
@@ -1319,6 +1356,30 @@ ${aliasRowsJava}
                 } catch (Exception ignored) {
                 }
             });
+        }
+
+        @JavascriptInterface
+        public void openAppNotificationSettings() {
+            runOnUiThread(() -> {
+                try {
+                    Intent i = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS);
+                    i.putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName());
+                    startActivity(i);
+                    return;
+                } catch (Exception ignored) {
+                }
+                try {
+                    Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                    i.setData(Uri.parse("package:" + getPackageName()));
+                    startActivity(i);
+                } catch (Exception ignored) {
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void clearBatteryStatusNotificationIfExempt() {
+            MainActivity.this.clearBatteryStatusNotificationIfExempt();
         }
 
         @JavascriptInterface

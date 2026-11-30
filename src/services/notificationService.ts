@@ -1,3 +1,5 @@
+import { Capacitor } from '@capacitor/core';
+import { LocalNotifications } from '@capacitor/local-notifications';
 import { resolveAvatarSrc } from '../data/avatars';
 import {
   getNativeBridge,
@@ -17,6 +19,7 @@ import {
 } from '../types/debt';
 
 const NOTIFIED_LOG_KEY = 'moamen_notified_due_v1';
+const NOTIF_PROMPT_ASKED_KEY = 'moamen_notif_perm_asked_v1';
 const activeWebTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
 export type PhonePermissionStatus = 'granted' | 'denied' | 'default' | 'unsupported';
@@ -61,8 +64,26 @@ function hashAlarmId(key: string): number {
   return (Math.abs(h) % 200000000) + 1000;
 }
 
+function wasNotifPromptAskedBefore(): boolean {
+  try {
+    return typeof window !== 'undefined' && window.localStorage.getItem(NOTIF_PROMPT_ASKED_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function markNotifPromptAsked(): void {
+  try {
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem(NOTIF_PROMPT_ASKED_KEY, '1');
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 export function isNativeNotificationBridgeAvailable(): boolean {
-  return Boolean(getNativeBridge()?.scheduleDueNotifications);
+  return Boolean(getNativeBridge()?.scheduleDueNotifications) || Capacitor.isNativePlatform();
 }
 
 export function getNativeAlarmStatus(): NativeAlarmStatus {
@@ -82,7 +103,7 @@ export function getNativeAlarmStatus(): NativeAlarmStatus {
     }
   }
   return {
-    isNative: Boolean(native?.scheduleDueNotifications),
+    isNative: Boolean(native?.scheduleDueNotifications) || Capacitor.isNativePlatform(),
     hasNotificationPermission: getNotificationPermissionStatus() === 'granted',
     canScheduleExactAlarms: true,
     isIgnoringBatteryOptimizations: true,
@@ -114,6 +135,43 @@ export function openNativeFullScreenSettings(): void {
   }
 }
 
+export function openNativeAppNotificationSettings(): void {
+  try {
+    getNativeBridge()?.openAppNotificationSettings?.();
+  } catch {
+    // Ignore
+  }
+}
+
+export async function syncBatteryExemptionCleanup(): Promise<NativeAlarmStatus> {
+  const status = getNativeAlarmStatus();
+  if (status.isNative && status.isIgnoringBatteryOptimizations) {
+    try {
+      getNativeBridge()?.clearBatteryStatusNotificationIfExempt?.();
+    } catch {
+      // Ignore native bridge error
+    }
+    if (Capacitor.isNativePlatform()) {
+      try {
+        const delivered = await LocalNotifications.getDeliveredNotifications();
+        const batteryNotifs = delivered.notifications.filter(
+          (n) =>
+            n.id === 990003 ||
+            String(n.extra?.tag || '').toLowerCase().includes('battery')
+        );
+        if (batteryNotifs.length > 0) {
+          await LocalNotifications.removeDeliveredNotifications({
+            notifications: batteryNotifs,
+          });
+        }
+      } catch {
+        // Ignore delivered notification cleanup error
+      }
+    }
+  }
+  return status;
+}
+
 export function previewAlertTone(tone: NotificationToneId): void {
   playNotificationTone(tone);
 }
@@ -122,27 +180,73 @@ export function getNotificationPermissionStatus(): PhonePermissionStatus {
   const native = getNativeBridge();
   if (native?.hasNotificationPermission) {
     try {
-      return native.hasNotificationPermission() ? 'granted' : 'default';
+      if (native.hasNotificationPermission()) {
+        return 'granted';
+      }
+      return wasNotifPromptAskedBefore() ? 'denied' : 'default';
     } catch {
       // Fall through to web Notification API
     }
   }
   if (typeof window === 'undefined' || !('Notification' in window)) {
-    return 'unsupported';
+    return Capacitor.isNativePlatform() ? (wasNotifPromptAskedBefore() ? 'denied' : 'default') : 'unsupported';
   }
   return Notification.permission as PhonePermissionStatus;
 }
 
-export async function requestPhoneNotificationPermission(): Promise<PhonePermissionStatus> {
-  const native = getNativeBridge();
-  if (native?.requestNotificationPermission) {
+export async function checkPhoneNotificationPermission(): Promise<PhonePermissionStatus> {
+  if (Capacitor.isNativePlatform()) {
     try {
-      native.requestNotificationPermission();
-      return native.hasNotificationPermission?.() ? 'granted' : 'default';
+      const perm = await LocalNotifications.checkPermissions();
+      const nativeGranted = getNativeBridge()?.hasNotificationPermission?.();
+      if (perm.display === 'granted' || nativeGranted === true) {
+        return 'granted';
+      }
+      if (perm.display === 'denied') {
+        return 'denied';
+      }
+      // On Android 13+, once the user has been asked and did not grant, do not prompt a second time
+      if (wasNotifPromptAskedBefore() || perm.display === 'prompt-with-rationale') {
+        return 'denied';
+      }
+      return 'default';
     } catch {
-      // Fall through to web Notification API
+      return getNotificationPermissionStatus();
     }
   }
+  return getNotificationPermissionStatus();
+}
+
+export async function requestPhoneNotificationPermission(): Promise<PhonePermissionStatus> {
+  const current = await checkPhoneNotificationPermission();
+  // Never ask the user twice if already granted, denied, or unsupported
+  if (current === 'granted' || current === 'denied' || current === 'unsupported') {
+    return current;
+  }
+
+  markNotifPromptAsked();
+
+  if (Capacitor.isNativePlatform()) {
+    try {
+      const res = await LocalNotifications.requestPermissions();
+      if (res.display === 'granted') {
+        return 'granted';
+      }
+      return 'denied';
+    } catch {
+      const native = getNativeBridge();
+      if (native?.requestNotificationPermission) {
+        try {
+          native.requestNotificationPermission();
+          return native.hasNotificationPermission?.() ? 'granted' : 'denied';
+        } catch {
+          return 'denied';
+        }
+      }
+      return 'denied';
+    }
+  }
+
   if (typeof window === 'undefined' || !('Notification' in window)) {
     return 'unsupported';
   }
