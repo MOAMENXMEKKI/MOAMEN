@@ -23,9 +23,37 @@ import {
 import { getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 
+const resolvedDatabaseId =
+  firebaseConfig.firestoreDatabaseId &&
+  !firebaseConfig.firestoreDatabaseId.startsWith('NEW_FIREBASE_')
+    ? firebaseConfig.firestoreDatabaseId
+    : '(default)';
+
 const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+export const db = getFirestore(app, resolvedDatabaseId);
 export const auth = getAuth(app);
+
+function isPlaceholderValue(val: unknown): boolean {
+  return typeof val !== 'string' || !val.trim() || val.trim().startsWith('NEW_FIREBASE_');
+}
+
+export function isFirebaseConfigured(): boolean {
+  return (
+    !isPlaceholderValue(firebaseConfig.projectId) &&
+    !isPlaceholderValue(firebaseConfig.apiKey) &&
+    !isPlaceholderValue(firebaseConfig.appId)
+  );
+}
+
+export function assertFirebaseConfigured(): void {
+  if (!isFirebaseConfigured()) {
+    const err = new Error(
+      'New Firebase configuration is incomplete. Replace NEW_FIREBASE_* placeholders in firebase-applet-config.json and google-services.json.'
+    ) as Error & { code: string };
+    err.code = 'auth/firebase-not-configured';
+    throw err;
+  }
+}
 
 export interface BackupAuthUser {
   uid: string;
@@ -94,7 +122,7 @@ export function subscribeBackupAuthState(
     emitResolved();
   });
 
-  if (Capacitor.isNativePlatform()) {
+  if (Capacitor.isNativePlatform() && isFirebaseConfigured()) {
     FirebaseAuthentication.getCurrentUser()
       .then((res) => {
         nativeUser = nativeToBackupAuthUser(res.user);
@@ -202,6 +230,7 @@ export async function signInWithBackupEmailPassword(
   email: string,
   password: string
 ): Promise<BackupAuthUser> {
+  assertFirebaseConfigured();
   if (Capacitor.isNativePlatform()) {
     await FirebaseAuthentication.signOut().catch(() => {});
   }
@@ -215,6 +244,7 @@ export async function signUpWithBackupEmailPassword(
   email: string,
   password: string
 ): Promise<BackupAuthUser> {
+  assertFirebaseConfigured();
   if (Capacitor.isNativePlatform()) {
     await FirebaseAuthentication.signOut().catch(() => {});
   }
@@ -241,6 +271,7 @@ export async function sendPhoneOtpForBackup(
   phoneE164: string,
   recaptchaContainerId = 'moamen-phone-recaptcha'
 ): Promise<PhoneOtpSession> {
+  assertFirebaseConfigured();
   if (Capacitor.isNativePlatform()) {
     // Prevent mixed JS/Native sessions when switching to native Phone Auth
     if (auth.currentUser) {
@@ -414,6 +445,7 @@ export async function completeWebGoogleRedirectSignIn(): Promise<BackupAuthUser 
 export async function signInWithGoogleForBackup(
   forceSelectAccount = false
 ): Promise<BackupAuthUser | null> {
+  assertFirebaseConfigured();
   if (Capacitor.isNativePlatform()) {
     if (forceSelectAccount) {
       await FirebaseAuthentication.signOut().catch((err) => {

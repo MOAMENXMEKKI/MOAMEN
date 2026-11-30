@@ -1,3 +1,6 @@
+import { Capacitor } from '@capacitor/core';
+import { Directory, Encoding, Filesystem } from '@capacitor/filesystem';
+import { Share } from '@capacitor/share';
 import {
   collection,
   deleteDoc,
@@ -49,7 +52,14 @@ import {
 import { sanitizePageWallpaperChoice, sanitizeWallpaperId } from '../data/wallpapers';
 import { AppLanguage, ThemeId, THEMES } from '../data/themes';
 import firebaseConfig from '../../firebase-applet-config.json';
-import { auth, db, getBackupIdToken, handleFirestoreError, OperationType } from '../firebase';
+import {
+  assertFirebaseConfigured,
+  auth,
+  db,
+  getBackupIdToken,
+  handleFirestoreError,
+  OperationType,
+} from '../firebase';
 import {
   ChargeInput,
   ChargeRecord,
@@ -1082,11 +1092,57 @@ export async function pullCloudBackup(uid: string): Promise<{
 
 // --- Full JSON Backup & Restore (Works Locally & Offline) ---
 
-export function exportFullBackupJSON(
+export interface NativeBackupExportAdapter {
+  isNativePlatform(): boolean;
+  writeDocumentsFile(fileName: string, content: string): Promise<{ uri: string }>;
+  writeCacheFile?(fileName: string, content: string): Promise<{ uri: string }>;
+  shareFile(options: { title: string; url: string; dialogTitle: string }): Promise<void>;
+}
+
+const DEFAULT_NATIVE_EXPORT_ADAPTER: NativeBackupExportAdapter = {
+  isNativePlatform: () => Capacitor.isNativePlatform(),
+  writeDocumentsFile: async (fileName: string, content: string) => {
+    const res = await Filesystem.writeFile({
+      path: fileName,
+      data: content,
+      directory: Directory.Documents,
+      encoding: Encoding.UTF8,
+      recursive: true,
+    });
+    return { uri: res.uri };
+  },
+  writeCacheFile: async (fileName: string, content: string) => {
+    const res = await Filesystem.writeFile({
+      path: fileName,
+      data: content,
+      directory: Directory.Cache,
+      encoding: Encoding.UTF8,
+      recursive: true,
+    });
+    return { uri: res.uri };
+  },
+  shareFile: async ({ title, url, dialogTitle }) => {
+    await Share.share({
+      title,
+      text: title,
+      url,
+      dialogTitle,
+    });
+  },
+};
+
+export interface ExportBackupResult {
+  fileName: string;
+  uri?: string;
+  platform: 'native' | 'web';
+}
+
+export async function exportFullBackupJSON(
   profile: UserProfile,
   debts: DebtRecord[],
-  wallets: WalletRecord[]
-): void {
+  wallets: WalletRecord[],
+  adapter: NativeBackupExportAdapter = DEFAULT_NATIVE_EXPORT_ADAPTER
+): Promise<ExportBackupResult> {
   const payload: HesabatyBackupPayload = {
     version: 1,
     exportedAt: new Date().toISOString(),
@@ -1151,15 +1207,62 @@ export function exportFullBackupJSON(
     })),
   };
 
-  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+  const fileName = `hesabaty-backup-${new Date().toISOString().slice(0, 10)}.json`;
+  const jsonContent = JSON.stringify(payload, null, 2);
+
+  if (adapter.isNativePlatform()) {
+    const written = await adapter.writeDocumentsFile(fileName, jsonContent);
+    try {
+      await adapter.shareFile({
+        title: fileName,
+        url: written.uri,
+        dialogTitle: fileName,
+      });
+    } catch (shareErr) {
+      const shareMsg = shareErr instanceof Error ? shareErr.message : String(shareErr ?? '');
+      const lower = shareMsg.toLowerCase();
+      if (lower.includes('cancel') || lower.includes('abort')) {
+        // User dismissed share sheet after file was already saved in Documents
+      } else if (adapter.writeCacheFile) {
+        // Fallback for Android 11+ OEMs where Documents content:// URI cannot be re-shared directly
+        try {
+          const cached = await adapter.writeCacheFile(fileName, jsonContent);
+          await adapter.shareFile({
+            title: fileName,
+            url: cached.uri,
+            dialogTitle: fileName,
+          });
+        } catch (cacheShareErr) {
+          const cacheMsg =
+            cacheShareErr instanceof Error ? cacheShareErr.message : String(cacheShareErr ?? '');
+          if (!cacheMsg.toLowerCase().includes('cancel')) {
+            console.warn('[Moamen Export] Share sheet failed after saving to Documents:', cacheShareErr);
+          }
+        }
+      } else {
+        console.warn('[Moamen Export] Share sheet error after saving to Documents:', shareErr);
+      }
+    }
+    return {
+      fileName,
+      uri: written.uri,
+      platform: 'native',
+    };
+  }
+
+  const blob = new Blob([jsonContent], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `hesabaty-backup-${new Date().toISOString().slice(0, 10)}.json`;
+  a.download = fileName;
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
   URL.revokeObjectURL(url);
+  return {
+    fileName,
+    platform: 'web',
+  };
 }
 
 export function parseBackupJSONToState(
@@ -1533,7 +1636,9 @@ function fromFirestoreRestValue(val: FirestoreRestValue | undefined): unknown {
 }
 
 function firestoreRestDocumentUrl(docPath: string): string {
-  const encodedDb = encodeURIComponent(firebaseConfig.firestoreDatabaseId || '(default)');
+  const rawDb = firebaseConfig.firestoreDatabaseId;
+  const safeDb = rawDb && !rawDb.startsWith('NEW_FIREBASE_') ? rawDb : '(default)';
+  const encodedDb = encodeURIComponent(safeDb);
   const cleanPath = docPath.replace(/^\/+/, '');
   return `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/${encodedDb}/documents/${cleanPath}`;
 }
@@ -1624,6 +1729,7 @@ export interface UserPinRecord {
 }
 
 export async function readUserPinRecord(uid: string): Promise<UserPinRecord | null> {
+  assertFirebaseConfigured();
   if (!uid) {
     const err = new Error('auth/not-signed-in') as Error & { code: string };
     err.code = 'auth/not-signed-in';
@@ -1658,6 +1764,7 @@ export async function saveUserPinRecord(
   salt: string,
   hash: string
 ): Promise<void> {
+  assertFirebaseConfigured();
   if (!uid) {
     const err = new Error('auth/not-signed-in') as Error & { code: string };
     err.code = 'auth/not-signed-in';
@@ -1705,6 +1812,7 @@ export async function pushUserBackupPayloadToCloud(
   payload: Record<string, unknown>,
   authSourceHint?: 'js' | 'native'
 ): Promise<void> {
+  assertFirebaseConfigured();
   if (!uid) {
     const err = new Error('auth/not-signed-in') as Error & { code: string };
     err.code = 'auth/not-signed-in';
@@ -1751,6 +1859,7 @@ export async function pullUserBackupFromCloud(uid: string): Promise<{
   wallets: WalletRecord[];
   walletTxs: WalletTransaction[];
 }> {
+  assertFirebaseConfigured();
   if (!uid) {
     const err = new Error('auth/not-signed-in') as Error & { code: string };
     err.code = 'auth/not-signed-in';

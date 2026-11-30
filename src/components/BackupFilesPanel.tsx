@@ -141,7 +141,8 @@ export function BackupFilesPanel({
   const [nextPinInput, setNextPinInput] = useState('');
   const [nextPinConfirmInput, setNextPinConfirmInput] = useState('');
 
-  // File restore state
+  // File export / restore state
+  const [exportingFile, setExportingFile] = useState(false);
   const [restoringFile, setRestoringFile] = useState(false);
   const [restoreMsg, setRestoreMsg] = useState<string | null>(null);
   const backupInputRef = useRef<HTMLInputElement>(null);
@@ -488,6 +489,24 @@ export function BackupFilesPanel({
       setBackupError(mapBackupError(err, isAr));
     } finally {
       setPinBusy(false);
+    }
+  }
+
+  async function handleExportLocalJson() {
+    setExportingFile(true);
+    setBackupError(null);
+    setRestoreMsg(null);
+    try {
+      await exportFullBackupJSON(profile, debts, wallets);
+      const okMsg = isAr ? 'تم حفظ الملف' : 'File saved';
+      setRestoreMsg(okMsg);
+      onToast(okMsg);
+    } catch (err) {
+      const mapped = mapBackupError(err, isAr);
+      setBackupError(mapped);
+      setRestoreMsg(mapped);
+    } finally {
+      setExportingFile(false);
     }
   }
 
@@ -1175,8 +1194,9 @@ export function BackupFilesPanel({
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
         <button
           type="button"
-          onClick={() => exportFullBackupJSON(profile, debts, wallets)}
-          className="min-h-[44px] px-3 text-xs font-semibold text-slate-800 dark:text-slate-100 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 rounded-xl flex items-center justify-center gap-2 cursor-pointer"
+          disabled={exportingFile}
+          onClick={() => void handleExportLocalJson()}
+          className="min-h-[44px] px-3 text-xs font-semibold text-slate-800 dark:text-slate-100 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 disabled:opacity-60 rounded-xl flex items-center justify-center gap-2 cursor-pointer"
         >
           <AppIcon
             kind="ui"
@@ -1185,7 +1205,7 @@ export function BackupFilesPanel({
             sizePx={18}
             theme={theme}
           />
-          <span>{isAr ? 'تصدير نسخة' : 'Export JSON'}</span>
+          <span>{exportingFile ? '...' : isAr ? 'تصدير نسخة' : 'Export JSON'}</span>
         </button>
 
         <button

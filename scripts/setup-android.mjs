@@ -216,11 +216,26 @@ if (fs.existsSync(manifestPath)) {
     'android.permission.VIBRATE',
   ];
   const missingPerms = requiredPermissions.filter((perm) => !manifest.includes(perm));
-  if (missingPerms.length > 0) {
-    const permsXml = missingPerms
-      .map((perm) => `    <uses-permission android:name="${perm}" />`)
-      .join('\n');
+  const legacyStoragePerms = [
+    { name: 'android.permission.WRITE_EXTERNAL_STORAGE', maxSdk: 28 },
+    { name: 'android.permission.READ_EXTERNAL_STORAGE', maxSdk: 28 },
+  ].filter((p) => !manifest.includes(p.name));
+
+  if (missingPerms.length > 0 || legacyStoragePerms.length > 0) {
+    const permsXml = [
+      ...missingPerms.map((perm) => `    <uses-permission android:name="${perm}" />`),
+      ...legacyStoragePerms.map(
+        (p) => `    <uses-permission android:name="${p.name}" android:maxSdkVersion="${p.maxSdk}" />`
+      ),
+    ].join('\n');
     manifest = manifest.replace('<application', `${permsXml}\n\n    <application`);
+  }
+
+  if (!manifest.includes('android:requestLegacyExternalStorage=')) {
+    manifest = manifest.replace(
+      /<application\b/,
+      '<application\n        android:requestLegacyExternalStorage="true"'
+    );
   }
 
   // Allow MainActivity to wake and display above lockscreen when user opts into full-screen alerts
@@ -1494,13 +1509,63 @@ ${aliasRowsJava}
 fs.writeFileSync(mainActivityPath, mainActivityJava, 'utf8');
 console.log('Configured Android MainActivity, 60/90/120 Hz display modes, WAV tones, and screen-off DueNotificationReceiver.');
 
-// 7. Configure Firebase resources (including default_web_client_id) and enable Google Sign-In SDK
+// 7. Configure Firebase resources (google-services.json + default_web_client_id) and enable Google Sign-In SDK
 //    for @capacitor-firebase/authentication in android/variables.gradle.
 function escapeXmlText(value) {
   return String(value || '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;');
+}
+
+function isRealFirebaseValue(value) {
+  return typeof value === 'string' && value.trim().length > 0 && !value.trim().startsWith('NEW_FIREBASE_');
+}
+
+let googleServicesWebClientId = '';
+const rootGoogleServicesPath = path.join(root, 'google-services.json');
+if (fs.existsSync(rootGoogleServicesPath)) {
+  try {
+    const rawGs = fs.readFileSync(rootGoogleServicesPath, 'utf8');
+    if (rawGs.includes('NEW_FIREBASE_')) {
+      console.warn(
+        'Notice: google-services.json still contains NEW_FIREBASE_* placeholders; skipping Google Services plugin until real values are pasted.'
+      );
+    } else {
+      const parsedGs = JSON.parse(rawGs);
+      const webClient = parsedGs?.client?.[0]?.oauth_client?.find((c) => c?.client_type === 3);
+      if (isRealFirebaseValue(webClient?.client_id)) {
+        googleServicesWebClientId = webClient.client_id;
+      }
+
+      const androidGoogleServicesPath = path.join(root, 'android', 'app', 'google-services.json');
+      fs.copyFileSync(rootGoogleServicesPath, androidGoogleServicesPath);
+      console.log('Copied google-services.json into android/app/google-services.json.');
+
+      const rootBuildGradlePath = path.join(root, 'android', 'build.gradle');
+      if (fs.existsSync(rootBuildGradlePath)) {
+        let rootBuild = fs.readFileSync(rootBuildGradlePath, 'utf8');
+        if (!rootBuild.includes('com.google.gms:google-services')) {
+          rootBuild = rootBuild.replace(
+            /dependencies\s*\{/,
+            "dependencies {\n        classpath 'com.google.gms:google-services:4.4.2'"
+          );
+          fs.writeFileSync(rootBuildGradlePath, rootBuild, 'utf8');
+        }
+      }
+
+      const appBuildGradlePath = path.join(root, 'android', 'app', 'build.gradle');
+      if (fs.existsSync(appBuildGradlePath)) {
+        let appBuild = fs.readFileSync(appBuildGradlePath, 'utf8');
+        if (!appBuild.includes('com.google.gms.google-services')) {
+          appBuild = `${appBuild.trimEnd()}\napply plugin: 'com.google.gms.google-services'\n`;
+          fs.writeFileSync(appBuildGradlePath, appBuild, 'utf8');
+        }
+      }
+    }
+  } catch (err) {
+    console.warn('Warning: Could not configure google-services.json:', err);
+  }
 }
 
 const firebaseConfigPath = path.join(root, 'firebase-applet-config.json');
@@ -1513,27 +1578,30 @@ if (fs.existsSync(firebaseConfigPath)) {
       '<?xml version="1.0" encoding="utf-8"?>',
       '<resources>',
     ];
-    if (fb.appId) {
+    if (isRealFirebaseValue(fb.appId)) {
       lines.push(`    <string name="google_app_id" translatable="false">${escapeXmlText(fb.appId)}</string>`);
     }
-    if (fb.apiKey) {
+    if (isRealFirebaseValue(fb.apiKey)) {
       lines.push(`    <string name="google_api_key" translatable="false">${escapeXmlText(fb.apiKey)}</string>`);
     }
-    if (fb.projectId) {
+    if (isRealFirebaseValue(fb.projectId)) {
       lines.push(`    <string name="project_id" translatable="false">${escapeXmlText(fb.projectId)}</string>`);
     }
-    if (fb.messagingSenderId) {
+    if (isRealFirebaseValue(fb.messagingSenderId)) {
       lines.push(`    <string name="gcm_defaultSenderId" translatable="false">${escapeXmlText(fb.messagingSenderId)}</string>`);
     }
-    if (fb.storageBucket) {
+    if (isRealFirebaseValue(fb.storageBucket)) {
       lines.push(`    <string name="google_storage_bucket" translatable="false">${escapeXmlText(fb.storageBucket)}</string>`);
     }
-    if (fb.oAuthClientId) {
-      lines.push(`    <string name="default_web_client_id" translatable="false">${escapeXmlText(fb.oAuthClientId)}</string>`);
+    const resolvedWebClientId = isRealFirebaseValue(fb.oAuthClientId)
+      ? fb.oAuthClientId
+      : googleServicesWebClientId;
+    if (isRealFirebaseValue(resolvedWebClientId)) {
+      lines.push(`    <string name="default_web_client_id" translatable="false">${escapeXmlText(resolvedWebClientId)}</string>`);
     }
     lines.push('</resources>');
     fs.writeFileSync(firebaseValuesPath, `${lines.join('\n')}\n`, 'utf8');
-    console.log('Generated android/app/src/main/res/values/firebase_config.xml from firebase-applet-config.json.');
+    console.log('Generated android/app/src/main/res/values/firebase_config.xml.');
   } catch (err) {
     console.warn('Warning: Could not generate firebase_config.xml:', err);
   }
@@ -1548,3 +1616,4 @@ if (fs.existsSync(variablesGradlePath)) {
     console.log('Enabled rgcfaIncludeGoogle = true in android/variables.gradle.');
   }
 }
+

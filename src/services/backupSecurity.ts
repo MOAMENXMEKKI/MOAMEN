@@ -159,7 +159,7 @@ export function parseBackupErrorDetails(err: unknown): { code: string; message: 
     'code' in err &&
     (typeof (err as { code?: unknown }).code === 'string' ||
       typeof (err as { code?: unknown }).code === 'number')
-      ? String((err as { code: unknown }).code)
+      ? String((err as { code: unknown }).code).trim()
       : '';
 
   const rawMsg =
@@ -190,6 +190,21 @@ export function parseBackupErrorDetails(err: unknown): { code: string; message: 
     const authMatch = rawMsg.match(/(auth\/[a-z0-9-]+|firestore\/[a-z0-9-]+|ERROR_[A-Z0-9_]+)/i);
     if (authMatch) {
       derivedCode = authMatch[1];
+    } else {
+      const playMatch = rawMsg.match(/\b(10|7|8|12500|12501|12502)\s*:/);
+      if (playMatch) {
+        derivedCode = playMatch[1];
+      }
+    }
+  } else {
+    const cleanTrailing = derivedCode.match(/^(auth\/[a-z0-9-]+|firestore\/[a-z0-9-]+)(?=[:\s]|$)/i);
+    if (cleanTrailing) {
+      derivedCode = cleanTrailing[1];
+    } else {
+      const numOnly = derivedCode.match(/^(\d+):?$/);
+      if (numOnly) {
+        derivedCode = numOnly[1];
+      }
     }
   }
 
@@ -226,29 +241,70 @@ export function mapBackupError(err: unknown, isAr = true): string {
   const displayCode = code || 'unknown-error';
 
   if (
+    codeLower === 'auth/firebase-not-configured' ||
+    msgLower.includes('firebase-not-configured') ||
+    msgLower.includes('new_firebase_')
+  ) {
+    return isAr
+      ? `إعدادات Firebase الجديدة غير مكتملة (${displayCode})`
+      : `New Firebase configuration is incomplete (${displayCode})`;
+  }
+
+  if (
+    msgLower.includes('has-been-suspended') ||
+    msgLower.includes('has been suspended') ||
+    (msgLower.includes('consumer') && msgLower.includes('suspended'))
+  ) {
+    return isAr
+      ? `مشروع Firebase معطّل (${displayCode})`
+      : `Firebase project is suspended (${displayCode})`;
+  }
+
+  if (
+    codeLower === '10' ||
+    codeLower === '12500' ||
+    msgLower.includes('developer_error') ||
+    /\b10\s*:/.test(msgLower)
+  ) {
+    return isAr
+      ? `خطأ إعداد Google Sign-In: تحقق من SHA-1 و Web Client ID (${displayCode})`
+      : `Google Sign-In config error: check SHA-1 and Web Client ID (${displayCode})`;
+  }
+
+  if (
+    codeLower === 'auth/phone-verification-failed' ||
+    msgLower.includes('phone-verification-failed')
+  ) {
+    return isAr
+      ? `تعذر التحقق من الهاتف: تحقق من تفعيل Phone و SHA-1 و SHA-256 (${displayCode})`
+      : `Phone verification failed: check Phone Auth and SHA-1/SHA-256 (${displayCode})`;
+  }
+
+  if (
     codeLower === 'auth/popup-closed-by-user' ||
     codeLower === 'auth/cancelled-popup-request' ||
     codeLower === 'auth/user-cancelled' ||
+    codeLower === '12501' ||
     msgLower.includes('getcredentialcancellationexception') ||
     msgLower.includes('popup-closed-by-user') ||
     msgLower.includes('canceled') ||
     msgLower.includes('cancelled')
   ) {
     return isAr
-      ? `تم إلغاء عملية تسجيل الدخول [${displayCode}]`
-      : `Sign-in was cancelled [${displayCode}]`;
+      ? `تم إلغاء العملية (${displayCode})`
+      : `Action was cancelled (${displayCode})`;
   }
 
   if (codeLower === 'auth/not-signed-in' || msgLower.includes('auth/not-signed-in')) {
     return isAr
-      ? `يرجى تسجيل الدخول أولاً [${displayCode}]`
-      : `Please sign in first [${displayCode}]`;
+      ? `يرجى تسجيل الدخول أولاً (${displayCode})`
+      : `Please sign in first (${displayCode})`;
   }
 
   if (codeLower === 'auth/invalid-email' || msgLower.includes('invalid-email')) {
     return isAr
-      ? `البريد الإلكتروني غير صحيح [${displayCode}]`
-      : `Invalid email address [${displayCode}]`;
+      ? `البريد الإلكتروني غير صحيح (${displayCode})`
+      : `Invalid email address (${displayCode})`;
   }
 
   if (
@@ -261,26 +317,26 @@ export function mapBackupError(err: unknown, isAr = true): string {
     msgLower.includes('user-not-found')
   ) {
     return isAr
-      ? `البريد الإلكتروني أو كلمة المرور غير صحيحة [${displayCode}]`
-      : `Incorrect email or password [${displayCode}]`;
+      ? `البريد الإلكتروني أو كلمة المرور غير صحيحة (${displayCode})`
+      : `Incorrect email or password (${displayCode})`;
   }
 
   if (codeLower === 'auth/email-already-in-use' || msgLower.includes('email-already-in-use')) {
     return isAr
-      ? `هذا البريد الإلكتروني مسجل بالفعل — استخدم تسجيل الدخول [${displayCode}]`
-      : `Email already registered — try signing in [${displayCode}]`;
+      ? `هذا البريد مسجل بالفعل — استخدم تسجيل الدخول (${displayCode})`
+      : `Email already registered — try signing in (${displayCode})`;
   }
 
   if (codeLower === 'auth/weak-password' || msgLower.includes('weak-password')) {
     return isAr
-      ? `كلمة المرور ضعيفة (6 أحرف على الأقل) [${displayCode}]`
-      : `Password is too weak (min 6 chars) [${displayCode}]`;
+      ? `كلمة المرور ضعيفة (6 أحرف على الأقل) (${displayCode})`
+      : `Password is too weak (${displayCode})`;
   }
 
   if (codeLower === 'auth/invalid-phone-number' || msgLower.includes('invalid-phone-number')) {
     return isAr
-      ? `رقم الهاتف غير صحيح [${displayCode}]`
-      : `Invalid phone number [${displayCode}]`;
+      ? `رقم الهاتف غير صحيح (${displayCode})`
+      : `Invalid phone number (${displayCode})`;
   }
 
   if (
@@ -289,8 +345,8 @@ export function mapBackupError(err: unknown, isAr = true): string {
     msgLower.includes('invalid-verification-code')
   ) {
     return isAr
-      ? `كود التحقق غير صحيح [${displayCode}]`
-      : `Invalid verification code [${displayCode}]`;
+      ? `كود التحقق غير صحيح (${displayCode})`
+      : `Invalid verification code (${displayCode})`;
   }
 
   if (
@@ -300,8 +356,8 @@ export function mapBackupError(err: unknown, isAr = true): string {
     msgLower.includes('session-expired')
   ) {
     return isAr
-      ? `انتهت صلاحية الكود، أعد إرسال كود جديد [${displayCode}]`
-      : `Verification code expired [${displayCode}]`;
+      ? `انتهت صلاحية الكود، أعد إرسال كود جديد (${displayCode})`
+      : `Verification code expired (${displayCode})`;
   }
 
   if (
@@ -310,8 +366,8 @@ export function mapBackupError(err: unknown, isAr = true): string {
     msgLower.includes('too-many-requests')
   ) {
     return isAr
-      ? `تم إرسال محاولات كثيرة، انتظر قليلاً ثم أعد المحاولة [${displayCode}]`
-      : `Too many attempts, please wait and retry [${displayCode}]`;
+      ? `محاولات كثيرة، انتظر قليلاً ثم أعد المحاولة (${displayCode})`
+      : `Too many requests, retry later (${displayCode})`;
   }
 
   if (
@@ -319,8 +375,8 @@ export function mapBackupError(err: unknown, isAr = true): string {
     msgLower.includes('operation-not-allowed')
   ) {
     return isAr
-      ? `طريقة الدخول هذه غير مفعّلة في إعدادات Firebase [${displayCode}]`
-      : `This sign-in method is disabled in Firebase Console [${displayCode}]`;
+      ? `طريقة الدخول غير مفعّلة في Firebase (${displayCode})`
+      : `Sign-in method disabled in Firebase (${displayCode})`;
   }
 
   if (
@@ -333,19 +389,20 @@ export function mapBackupError(err: unknown, isAr = true): string {
     msgLower.includes('captcha-check-failed')
   ) {
     return isAr
-      ? `تعذر التحقق من تطبيق Android (تأكد من إضافة SHA-1 في Firebase) [${displayCode}]`
-      : `App verification failed — check SHA-1 in Firebase [${displayCode}]`;
+      ? `تعذر التحقق من تطبيق Android — تأكد من SHA-1 في Firebase (${displayCode})`
+      : `App verification failed — check SHA-1 in Firebase (${displayCode})`;
   }
 
   if (
     codeLower === 'permission-denied' ||
     codeLower === 'firestore/permission-denied' ||
+    codeLower === 'auth/permission-denied' ||
     msgLower.includes('missing or insufficient permissions') ||
     msgLower.includes('permission-denied')
   ) {
     return isAr
-      ? `فشل الحفظ بسبب الصلاحيات [${displayCode}]`
-      : `Permission denied [${displayCode}]`;
+      ? `فشل الحفظ (${displayCode})`
+      : `Permission denied (${displayCode})`;
   }
 
   if (
@@ -354,19 +411,19 @@ export function mapBackupError(err: unknown, isAr = true): string {
     msgLower.includes('unauthenticated')
   ) {
     return isAr
-      ? `انتهت جلسة الدخول، يرجى تسجيل الدخول مجدداً [${displayCode}]`
-      : `Session expired, please sign in again [${displayCode}]`;
+      ? `انتهت جلسة الدخول، يرجى تسجيل الدخول مجدداً (${displayCode})`
+      : `Session expired, please sign in again (${displayCode})`;
   }
 
   if (isNetworkTransportFailure(err)) {
     return isAr
-      ? `فشل الاتصال بالخادم أثناء تنفيذ الطلب [${displayCode}]`
-      : `Server request failed due to network error [${displayCode}]`;
+      ? `فشل الاتصال بالخادم (${displayCode})`
+      : `Network request failed (${displayCode})`;
   }
 
   const conciseDetail =
     code || (message ? message.replace(/\s+/g, ' ').trim().slice(0, 72) : 'unknown-error');
-  return isAr ? `فشل العملية [${conciseDetail}]` : `Operation failed [${conciseDetail}]`;
+  return isAr ? `فشل العملية (${conciseDetail})` : `Operation failed (${conciseDetail})`;
 }
 
 export async function saveQueuedBackupToPreferences(
