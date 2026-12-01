@@ -459,7 +459,7 @@ export function buildScheduledAlarms(
     if (settings.notifyDirections === 'receivables' && debt.direction !== 'receivable') continue;
 
     const diff = getDaysUntilDue(debt.dueDate);
-    if (diff > 60) continue; // Keep alarm queue bounded & efficient
+    if (diff === null || diff > 60) continue; // Skip debts without due dates & keep alarm queue bounded
 
     const { title, body } = formatDueNotification(debt, settings, lang);
 
@@ -550,6 +550,7 @@ export function syncScheduledDueNotifications(
       if (debt.status === 'محصل' || getRemainingAmount(debt) <= 0) continue;
       if (settings.notifyDirections === 'receivables' && debt.direction !== 'receivable') continue;
       const diff = getDaysUntilDue(debt.dueDate);
+      if (diff === null) continue;
       const isWithinLeadWindow = diff >= 0 && diff <= settings.notifyDaysBefore;
       const isOverdue = diff < 0 && settings.notifyOverdueDaily;
 

@@ -74,7 +74,7 @@ export function PersonModal({
       setTotalAmount(String(editingDebt.totalAmount));
       setCurrency(editingDebt.currency);
       setGivenDate(editingDebt.givenDate || getTodayISO());
-      setDueDate(editingDebt.dueDate || getTodayISO());
+      setDueDate(editingDebt.dueDate || '');
       setNotes(editingDebt.notes || '');
       setAlertLevel(sanitizePersonAlertLevel(editingDebt.alertLevel));
       setAlertNote(editingDebt.alertNote || '');
@@ -82,9 +82,6 @@ export function PersonModal({
       setInitialAmount('');
     } else {
       const today = getTodayISO();
-      const nextWeek = new Date();
-      nextWeek.setDate(nextWeek.getDate() + 7);
-      const nextWeekISO = `${nextWeek.getFullYear()}-${String(nextWeek.getMonth() + 1).padStart(2, '0')}-${String(nextWeek.getDate()).padStart(2, '0')}`;
 
       setDebtorName('');
       setDebtorPhone('');
@@ -93,7 +90,7 @@ export function PersonModal({
       setTotalAmount('');
       setCurrency(defaultCurrency);
       setGivenDate(today);
-      setDueDate(nextWeekISO);
+      setDueDate('');
       setNotes('');
       setAlertLevel('none');
       setAlertNote('');
@@ -163,7 +160,7 @@ export function PersonModal({
           totalAmount: parsedTotal,
           currency,
           givenDate,
-          dueDate,
+          dueDate: dueDate && dueDate.trim() ? dueDate.trim() : null,
           installmentPlan: editingDebt?.installmentPlan || 'دفعة واحدة',
           notes: notes.trim(),
           alertLevel,
@@ -365,13 +362,23 @@ export function PersonModal({
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label htmlFor="p-due" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                {isAr ? 'تاريخ الاستحقاق *' : 'Due Date *'}
-              </label>
+              <div className="flex items-center justify-between mb-1.5">
+                <label htmlFor="p-due" className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  {isAr ? 'تاريخ الاستحقاق (اختياري)' : 'Due Date (Optional)'}
+                </label>
+                {dueDate ? (
+                  <button
+                    type="button"
+                    onClick={() => setDueDate('')}
+                    className="text-[11px] font-medium text-slate-500 hover:text-red-600 dark:hover:text-red-400 transition-colors cursor-pointer"
+                  >
+                    {isAr ? 'مسح التاريخ' : 'Clear'}
+                  </button>
+                ) : null}
+              </div>
               <input
                 id="p-due"
                 type="date"
-                required
                 value={dueDate}
                 onChange={(e) => setDueDate(e.target.value)}
                 className="w-full h-11 px-3.5 text-sm font-mono-num bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl focus:outline-none"

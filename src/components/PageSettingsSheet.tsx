@@ -57,17 +57,41 @@ export function PageSettingsSheet({
   onClose,
   onChange,
 }: PageSettingsSheetProps) {
+  const [draft, setDraft] = useState<PageCustomSettings>(current);
   const [wallpaperCat, setWallpaperCat] = useState<WallpaperCategory>('all');
-  const { swipeHandlers, cardStyle } = useSwipeBack(Boolean(page), onClose);
+  const [showUnsavedPrompt, setShowUnsavedPrompt] = useState(false);
+
+  const isDirty = JSON.stringify(draft) !== JSON.stringify(current);
+
+  function handleAttemptClose() {
+    if (isDirty) {
+      setShowUnsavedPrompt(true);
+    } else {
+      onClose();
+    }
+  }
+
+  function handleSave() {
+    onChange(page!, draft);
+    onClose();
+  }
+
+  function handleDiscard() {
+    setDraft(current);
+    setShowUnsavedPrompt(false);
+    onClose();
+  }
+
+  const { swipeHandlers, cardStyle } = useSwipeBack(Boolean(page), handleAttemptClose);
   if (!page) return null;
   const isAr = lang === 'ar';
   const meta = APP_PAGE_META.find((m) => m.key === page) || APP_PAGE_META[0];
 
-  const pageScale: PageScaleChoice = current.pageScale || 'inherit';
-  const iconSize: PageSizeChoice = current.iconSize || 'inherit';
-  const avatarSize: PageSizeChoice = current.avatarSize || 'inherit';
-  const iconStyle: SectionIconStyleChoice = current.iconStyle || 'inherit';
-  const wallpaperChoice: PageWallpaperChoice = current.wallpaperId || 'inherit';
+  const pageScale: PageScaleChoice = draft.pageScale || 'inherit';
+  const iconSize: PageSizeChoice = draft.iconSize || 'inherit';
+  const avatarSize: PageSizeChoice = draft.avatarSize || 'inherit';
+  const iconStyle: SectionIconStyleChoice = draft.iconStyle || 'inherit';
+  const wallpaperChoice: PageWallpaperChoice = draft.wallpaperId || 'inherit';
   const globalWpMeta = getWallpaperById(globalWallpaperId);
 
   const effectiveIconSize: IconSize = iconSize === 'inherit' ? globalIconSize : iconSize;
@@ -78,7 +102,7 @@ export function PageSettingsSheet({
   );
 
   function update(patch: Partial<PageCustomSettings>) {
-    onChange(page!, { ...current, ...patch });
+    setDraft((prev) => ({ ...prev, ...patch }));
     if (navSoundEnabled) playNavigationSound('tap');
   }
 
@@ -88,7 +112,7 @@ export function PageSettingsSheet({
       role="dialog"
       aria-modal="true"
       aria-labelledby="page-settings-title"
-      onClick={onClose}
+      onClick={handleAttemptClose}
     >
       <div
         dir={isAr ? 'rtl' : 'ltr'}
@@ -118,7 +142,7 @@ export function PageSettingsSheet({
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleAttemptClose}
             aria-label={isAr ? 'إغلاق' : 'Close'}
             className="w-9 h-9 rounded-full flex items-center justify-center text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
           >
@@ -425,12 +449,12 @@ export function PageSettingsSheet({
             </div>
           </div>
 
-          {/* Reset Page */}
-          <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+          {/* Reset Page & Save Button */}
+          <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
             <button
               type="button"
               onClick={() =>
-                onChange(page, {
+                update({
                   pageScale: 'inherit',
                   iconSize: 'inherit',
                   avatarSize: 'inherit',
@@ -441,17 +465,76 @@ export function PageSettingsSheet({
               className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
             >
               <RotateCcw className="w-3.5 h-3.5" />
-              <span>{isAr ? 'إعادة هذه الصفحة للافتراضي' : 'Reset Page to Default'}</span>
+              <span>{isAr ? 'إعادة للافتراضي' : 'Reset'}</span>
             </button>
+
             <button
               type="button"
-              onClick={onClose}
-              className={`h-9 px-4 rounded-xl text-xs font-semibold text-white ${theme.accentBg} ${theme.accentBgHover} cursor-pointer`}
+              onClick={handleSave}
+              className={`h-10 px-6 rounded-xl text-xs font-bold text-white ${theme.accentBg} ${theme.accentBgHover} shadow-sm cursor-pointer flex items-center gap-1.5`}
             >
-              {isAr ? 'تم' : 'Done'}
+              <Check className="w-4 h-4" />
+              <span>{isAr ? 'حفظ' : 'Save'}</span>
             </button>
           </div>
         </div>
+
+        {/* Unsaved Changes Confirmation Modal */}
+        {showUnsavedPrompt && (
+          <div
+            className="fixed inset-0 z-60 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="unsaved-page-prompt-title"
+          >
+            <div
+              dir={isAr ? 'rtl' : 'ltr'}
+              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 max-w-sm w-full space-y-4 shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="space-y-1.5">
+                <h3
+                  id="unsaved-page-prompt-title"
+                  className="text-sm font-bold text-slate-900 dark:text-white"
+                >
+                  {isAr ? 'تغييرات غير محفوظة' : 'Unsaved Changes'}
+                </h3>
+                <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                  {isAr
+                    ? 'لديك تعديلات لم تقم بحفظها. هل ترغب في حفظ التغييرات أم تجاهلها؟'
+                    : 'You have unsaved changes. Do you want to save or discard?'}
+                </p>
+              </div>
+
+              <div className="flex flex-col gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={handleSave}
+                  className={`w-full h-10 rounded-xl text-xs font-bold text-white ${theme.accentBg} ${theme.accentBgHover} cursor-pointer flex items-center justify-center gap-1.5 shadow-sm`}
+                >
+                  <Check className="w-4 h-4" />
+                  <span>{isAr ? 'حفظ ومغادرة' : 'Save changes and leave'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleDiscard}
+                  className="w-full h-10 rounded-xl text-xs font-semibold text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/40 hover:bg-red-100 dark:hover:bg-red-900/40 cursor-pointer"
+                >
+                  {isAr ? 'تجاهل التغييرات' : 'Discard changes'}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setShowUnsavedPrompt(false)}
+                  className="w-full h-9 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 cursor-pointer"
+                >
+                  {isAr ? 'إلغاء' : 'Cancel'}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     </div>,
     document.body

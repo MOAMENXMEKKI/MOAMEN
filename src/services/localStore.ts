@@ -1,13 +1,17 @@
 import {
   DEFAULT_NAV_ICONS,
   DEFAULT_NOTIFICATION_SETTINGS,
+  DEFAULT_UI_SCALE_SETTINGS,
   DEFAULT_WALLET_ICONS,
+  DEFAULT_WALLET_SUMMARY_SETTINGS,
   normalizeAppIconId,
   normalizeIconStyle,
   sanitizeAnyWalletIconId,
   sanitizeNotificationSettings,
   sanitizeRefreshRateHz,
+  sanitizeUiScaleSettings,
   sanitizeWalletIcons,
+  sanitizeWalletSummarySettings,
 } from '../data/customization';
 import {
   BuiltinWalletType,
@@ -78,6 +82,8 @@ export function createDefaultProfile(): UserProfile {
     showWalletPrivacyToggle: true,
     wallpaperId: 'none',
     walletIcons: { ...DEFAULT_WALLET_ICONS },
+    walletSummarySettings: { ...DEFAULT_WALLET_SUMMARY_SETTINGS },
+    uiScaleSettings: { ...DEFAULT_UI_SCALE_SETTINGS },
   };
 }
 
@@ -171,6 +177,8 @@ export function loadLocalState(): LocalAppState {
       refreshRateHz: sanitizeRefreshRateHz(parsed.profile?.refreshRateHz),
       notificationSettings: sanitizeNotificationSettings(parsed.profile?.notificationSettings),
       walletIcons: sanitizeWalletIcons(parsed.profile?.walletIcons),
+      walletSummarySettings: sanitizeWalletSummarySettings(parsed.profile?.walletSummarySettings),
+      uiScaleSettings: sanitizeUiScaleSettings(parsed.profile?.uiScaleSettings),
     };
     const wallets = ensureAllDefaultWallets(
       Array.isArray(parsed.wallets) ? parsed.wallets : [],

@@ -1579,4 +1579,185 @@ export function playNotificationTone(tone: NotificationToneId = 'chime'): void {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Wallet Summary Cards Controls (Size, Style/Layout, Position, Order, Visibility)
+// ---------------------------------------------------------------------------
+export type WalletSummarySize = 'small' | 'medium' | 'large';
+export type WalletSummaryLayout = 'compact' | 'card' | 'row';
+export type WalletSummaryPosition = 'top' | 'bottom' | 'left' | 'right';
+export type WalletSummaryCardId = 'total' | 'owedToMe' | 'iOwe';
+
+export interface WalletSummaryCardVisibility {
+  total: boolean;
+  owedToMe: boolean;
+  iOwe: boolean;
+}
+
+export interface WalletSummarySettings {
+  size: WalletSummarySize;
+  layout: WalletSummaryLayout;
+  position: WalletSummaryPosition;
+  order: WalletSummaryCardId[];
+  visibility: WalletSummaryCardVisibility;
+}
+
+export const DEFAULT_WALLET_SUMMARY_SETTINGS: WalletSummarySettings = {
+  size: 'small',
+  layout: 'compact',
+  position: 'top',
+  order: ['total', 'owedToMe', 'iOwe'],
+  visibility: {
+    total: true,
+    owedToMe: true,
+    iOwe: true,
+  },
+};
+
+export function sanitizeWalletSummarySettings(
+  input?: Partial<WalletSummarySettings> | null
+): WalletSummarySettings {
+  if (!input || typeof input !== 'object') {
+    return { ...DEFAULT_WALLET_SUMMARY_SETTINGS };
+  }
+
+  const validSizes: WalletSummarySize[] = ['small', 'medium', 'large'];
+  const size: WalletSummarySize = validSizes.includes(input.size as WalletSummarySize)
+    ? (input.size as WalletSummarySize)
+    : DEFAULT_WALLET_SUMMARY_SETTINGS.size;
+
+  const validLayouts: WalletSummaryLayout[] = ['compact', 'card', 'row'];
+  const layout: WalletSummaryLayout = validLayouts.includes(input.layout as WalletSummaryLayout)
+    ? (input.layout as WalletSummaryLayout)
+    : DEFAULT_WALLET_SUMMARY_SETTINGS.layout;
+
+  const validPositions: WalletSummaryPosition[] = ['top', 'bottom', 'left', 'right'];
+  const position: WalletSummaryPosition = validPositions.includes(
+    input.position as WalletSummaryPosition
+  )
+    ? (input.position as WalletSummaryPosition)
+    : DEFAULT_WALLET_SUMMARY_SETTINGS.position;
+
+  const validCardIds: WalletSummaryCardId[] = ['total', 'owedToMe', 'iOwe'];
+  const rawOrder = Array.isArray(input.order) ? input.order : [];
+  const filteredOrder: WalletSummaryCardId[] = rawOrder.filter(
+    (id): id is WalletSummaryCardId => validCardIds.includes(id as WalletSummaryCardId)
+  );
+  // Ensure all 3 cards are present in order without duplicates
+  const finalOrder: WalletSummaryCardId[] = [...new Set(filteredOrder)];
+  for (const id of validCardIds) {
+    if (!finalOrder.includes(id)) {
+      finalOrder.push(id);
+    }
+  }
+
+  const rawVis = input.visibility && typeof input.visibility === 'object' ? input.visibility : {};
+  const visibility: WalletSummaryCardVisibility = {
+    total: typeof rawVis.total === 'boolean' ? rawVis.total : true,
+    owedToMe: typeof rawVis.owedToMe === 'boolean' ? rawVis.owedToMe : true,
+    iOwe: typeof rawVis.iOwe === 'boolean' ? rawVis.iOwe : true,
+  };
+
+  return {
+    size,
+    layout,
+    position,
+    order: finalOrder,
+    visibility,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// UI Scale Settings (Auto-fit to 3168x1440 ~20:9 + Manual Presets & Slider)
+// ---------------------------------------------------------------------------
+export type UiScalePreset = 'auto' | 'xs' | 'sm' | 'md' | 'lg' | 'xl' | 'custom';
+
+export interface UiScaleSettings {
+  preset: UiScalePreset;
+  customPercent: number; // 80 - 130
+}
+
+export const DEFAULT_UI_SCALE_SETTINGS: UiScaleSettings = {
+  preset: 'auto',
+  customPercent: 100,
+};
+
+export const UI_SCALE_PRESET_SCALES: Record<Exclude<UiScalePreset, 'auto' | 'custom'>, number> = {
+  xs: 0.85,
+  sm: 0.92,
+  md: 1.0,
+  lg: 1.08,
+  xl: 1.16,
+};
+
+export function sanitizeUiScaleSettings(
+  input?: Partial<UiScaleSettings> | null
+): UiScaleSettings {
+  if (!input || typeof input !== 'object') {
+    return { ...DEFAULT_UI_SCALE_SETTINGS };
+  }
+
+  const validPresets: UiScalePreset[] = ['auto', 'xs', 'sm', 'md', 'lg', 'xl', 'custom'];
+  const preset: UiScalePreset = validPresets.includes(input.preset as UiScalePreset)
+    ? (input.preset as UiScalePreset)
+    : DEFAULT_UI_SCALE_SETTINGS.preset;
+
+  let customPercent = typeof input.customPercent === 'number' && !isNaN(input.customPercent)
+    ? Math.round(input.customPercent)
+    : 100;
+  if (customPercent < 80) customPercent = 80;
+  if (customPercent > 130) customPercent = 130;
+
+  return {
+    preset,
+    customPercent,
+  };
+}
+
+/**
+ * Calculates and applies the effective UI scale multiplier to `--moamen-ui-scale`
+ * on document.documentElement.
+ */
+export function applyUiScaleToDocument(settings?: UiScaleSettings): number {
+  if (typeof document === 'undefined') return 1;
+
+  const sanitized = sanitizeUiScaleSettings(settings);
+  let scale = 1.0;
+
+  if (sanitized.preset === 'custom') {
+    scale = sanitized.customPercent / 100;
+  } else if (sanitized.preset === 'auto') {
+    // Auto-detect viewport and device metrics.
+    // For narrow, high-density 20:9 screens (e.g. 3168x1440 with small display scaling),
+    // viewport width is usually around 360px - 412px.
+    const width = typeof window !== 'undefined' ? window.innerWidth : 390;
+    if (width <= 340) {
+      scale = 0.88;
+    } else if (width <= 375) {
+      scale = 0.94;
+    } else if (width <= 420) {
+      // Standard optimal scale for modern modern ~20:9 smartphones (e.g. 3168x1440 @ small text)
+      scale = 0.98;
+    } else if (width >= 768) {
+      // Tablets or expanded foldables
+      scale = 1.05;
+    } else {
+      scale = 1.0;
+    }
+  } else {
+    scale = UI_SCALE_PRESET_SCALES[sanitized.preset] || 1.0;
+  }
+
+  // Clamp scale safely between 0.75 and 1.35
+  scale = Math.min(Math.max(scale, 0.75), 1.35);
+
+  try {
+    document.documentElement.style.setProperty('--moamen-ui-scale', scale.toFixed(3));
+  } catch {
+    // Non-fatal
+  }
+
+  return scale;
+}
+
+
 

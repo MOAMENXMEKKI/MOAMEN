@@ -5,6 +5,7 @@ import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.AlarmManager;
 import android.app.NotificationManager;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -12,7 +13,9 @@ import android.content.res.AssetManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
 import android.os.PowerManager;
+import android.provider.MediaStore;
 import android.provider.Settings;
 import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
@@ -26,8 +29,11 @@ import android.webkit.WebViewClient;
 import org.json.JSONObject;
 
 import java.io.ByteArrayInputStream;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Locale;
@@ -58,7 +64,9 @@ public class MainActivity extends Activity {
         settings.setAllowFileAccess(true);
         settings.setMediaPlaybackRequiresUserGesture(false);
 
-        webView.addJavascriptInterface(new MoamenNativeBridge(), "MoamenNativeBridge");
+        MoamenNativeBridge nativeBridge = new MoamenNativeBridge();
+        webView.addJavascriptInterface(nativeBridge, "MoamenNativeBridge");
+        webView.addJavascriptInterface(nativeBridge, "MoamenNative");
 
         webView.setWebChromeClient(new WebChromeClient() {
             @Override
@@ -296,6 +304,84 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void clearBatteryStatusNotificationIfExempt() {
             MainActivity.this.clearBatteryStatusNotificationIfExempt();
+        }
+
+        @JavascriptInterface
+        public String saveDocumentFile(String rawFileName, String content) {
+            try {
+                String safeName = (rawFileName == null || rawFileName.trim().isEmpty())
+                    ? "hesabaty-backup.json"
+                    : rawFileName.replaceAll("[/\\\\?%*:|\"<>]", "-").trim();
+                if (!safeName.endsWith(".json") && !safeName.endsWith(".csv")) {
+                    safeName += ".json";
+                }
+
+                String mimeType = safeName.endsWith(".csv") ? "text/csv" : "application/json";
+                Uri mediaStoreUri = null;
+                File externalFile = null;
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    ContentValues values = new ContentValues();
+                    values.put(MediaStore.MediaColumns.DISPLAY_NAME, safeName);
+                    values.put(MediaStore.MediaColumns.MIME_TYPE, mimeType);
+                    values.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Moamen");
+                    values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+
+                    android.content.ContentResolver resolver = getContentResolver();
+                    mediaStoreUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                    if (mediaStoreUri != null) {
+                        try (OutputStream os = resolver.openOutputStream(mediaStoreUri)) {
+                            if (os != null) {
+                                os.write(content.getBytes(StandardCharsets.UTF_8));
+                                os.flush();
+                            }
+                        }
+                        values.clear();
+                        values.put(MediaStore.MediaColumns.IS_PENDING, 0);
+                        resolver.update(mediaStoreUri, values, null, null);
+                    }
+                }
+
+                File docsDir = getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS);
+                if (docsDir != null) {
+                    if (!docsDir.exists()) docsDir.mkdirs();
+                    externalFile = new File(docsDir, safeName);
+                    try (FileOutputStream fos = new FileOutputStream(externalFile)) {
+                        fos.write(content.getBytes(StandardCharsets.UTF_8));
+                        fos.flush();
+                    }
+                }
+
+                String primaryUri = mediaStoreUri != null ? mediaStoreUri.toString() : (externalFile != null ? Uri.fromFile(externalFile).toString() : "");
+
+                if (mediaStoreUri != null) {
+                    try {
+                        Intent shareIntent = new Intent(Intent.ACTION_SEND);
+                        shareIntent.setType(mimeType);
+                        shareIntent.putExtra(Intent.EXTRA_STREAM, mediaStoreUri);
+                        shareIntent.putExtra(Intent.EXTRA_SUBJECT, safeName);
+                        shareIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                        startActivity(Intent.createChooser(shareIntent, safeName));
+                    } catch (Exception ignored) {
+                    }
+                }
+
+                JSONObject res = new JSONObject();
+                res.put("ok", true);
+                res.put("uri", primaryUri);
+                res.put("shareUri", primaryUri);
+                res.put("fileName", safeName);
+                return res.toString();
+            } catch (Exception e) {
+                try {
+                    JSONObject err = new JSONObject();
+                    err.put("ok", false);
+                    err.put("error", e.getMessage());
+                    return err.toString();
+                } catch (Exception ex) {
+                    return "{\"ok\":false}";
+                }
+            }
         }
     }
 }

@@ -7,6 +7,7 @@ import { resolveAvatarSrc } from './data/avatars';
 import {
   applyExternalAppIcon,
   applyRefreshRate,
+  applyUiScaleToDocument,
   AppPageKey,
   DEFAULT_NAV_ICONS,
   getAppIconSrc,
@@ -26,7 +27,9 @@ import {
   sanitizeNotificationSettings,
   sanitizePersonAlertLevel,
   sanitizeRefreshRateHz,
+  sanitizeUiScaleSettings,
   sanitizeWalletIcons,
+  sanitizeWalletSummarySettings,
   syncSystemBars,
   WalletIconId,
 } from './data/customization';
@@ -87,6 +90,7 @@ import {
 import {
   ChargeInput,
   ChargeRecord,
+  compareDueDates,
   DebtInput,
   DebtRecord,
   deriveDebtStatus,
@@ -723,6 +727,11 @@ export default function App() {
     applyRefreshRate(refreshRateCfg.hz);
   }, [refreshRateCfg.hz]);
 
+  // Apply responsive UI scaling (auto-fit or custom preset/slider) to document
+  useEffect(() => {
+    applyUiScaleToDocument(profile.uiScaleSettings);
+  }, [profile.uiScaleSettings]);
+
   // Sync scheduled phone due-date alarms (Native Android AlarmManager + Web/PWA notifications)
   useEffect(() => {
     syncScheduledDueNotifications(debts, notificationSettings, lang);
@@ -1027,6 +1036,8 @@ export default function App() {
         | 'showWalletPrivacyToggle'
         | 'wallpaperId'
         | 'walletIcons'
+        | 'walletSummarySettings'
+        | 'uiScaleSettings'
       >
     >
   ) {
@@ -1084,10 +1095,21 @@ export default function App() {
                 ...patch.walletIcons,
               })
             : prev.profile.walletIcons,
+        walletSummarySettings:
+          patch.walletSummarySettings !== undefined
+            ? sanitizeWalletSummarySettings(patch.walletSummarySettings)
+            : prev.profile.walletSummarySettings,
+        uiScaleSettings:
+          patch.uiScaleSettings !== undefined
+            ? sanitizeUiScaleSettings(patch.uiScaleSettings)
+            : prev.profile.uiScaleSettings,
       };
       return { ...prev, profile: updatedProfile };
     });
 
+    if (patch.uiScaleSettings !== undefined) {
+      applyUiScaleToDocument(patch.uiScaleSettings);
+    }
     if (patch.appIconId !== undefined) {
       applyExternalAppIcon(patch.appIconId, true);
     }
@@ -1235,7 +1257,7 @@ export default function App() {
         ...prev,
         debts: prev.debts
           .map((d) => (d.id === editingDebt.id ? updatedDebt : d))
-          .sort((a, b) => a.dueDate.localeCompare(b.dueDate)),
+          .sort((a, b) => compareDueDates(a.dueDate, b.dueDate)),
       }));
 
       scheduleAutoBackup();
@@ -1294,7 +1316,7 @@ export default function App() {
 
     commitState((prev) => ({
       ...prev,
-      debts: [...prev.debts, newDebt].sort((a, b) => a.dueDate.localeCompare(b.dueDate)),
+      debts: [...prev.debts, newDebt].sort((a, b) => compareDueDates(a.dueDate, b.dueDate)),
       paymentsByDebt: paymentRecord
         ? {
             ...prev.paymentsByDebt,
@@ -2110,6 +2132,10 @@ export default function App() {
                       showPrivacyToggle={showWalletPrivacyToggle}
                       hasWallpaper={hasWallpaper}
                       walletIcons={walletIcons}
+                      summarySettings={profile.walletSummarySettings}
+                      onUpdateSummarySettings={(settings) =>
+                        void handleUpdateProfile({ walletSummarySettings: settings })
+                      }
                       onChangeWalletIcon={handleChangeWalletIcon}
                       onAddWallet={handleAddWallet}
                       onDeleteCustomWallet={handleDeleteCustomWallet}

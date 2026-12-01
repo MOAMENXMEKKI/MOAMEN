@@ -37,7 +37,9 @@ import {
   sanitizeNotificationSettings,
   sanitizePersonAlertLevel,
   sanitizeRefreshRateHz,
+  sanitizeUiScaleSettings,
   sanitizeWalletIcons,
+  sanitizeWalletSummarySettings,
   SectionIconStyleChoice,
   SectionIconStyles,
   StatusFlashColor,
@@ -63,6 +65,7 @@ import {
 import {
   ChargeInput,
   ChargeRecord,
+  compareDueDates,
   CURRENCIES,
   Currency,
   DebtInput,
@@ -212,7 +215,12 @@ export function sanitizeDebtInput(input: DebtInput): DebtInput {
   if (!debtorName) throw new Error('يرجى إدخال اسم الشخص.');
   if (totalAmount <= 0) throw new Error('يجب أن يكون المبلغ أكبر من صفر.');
   if (!/^\d{4}-\d{2}-\d{2}$/.test(input.givenDate)) throw new Error('تاريخ البداية غير صالح.');
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(input.dueDate)) throw new Error('تاريخ الاستحقاق غير صالح.');
+
+  const rawDueDate = input.dueDate && String(input.dueDate).trim();
+  const cleanDueDate = rawDueDate ? String(rawDueDate).trim() : null;
+  if (cleanDueDate && !/^\d{4}-\d{2}-\d{2}$/.test(cleanDueDate)) {
+    throw new Error('تاريخ الاستحقاق غير صالح.');
+  }
 
   return {
     ...input,
@@ -224,6 +232,7 @@ export function sanitizeDebtInput(input: DebtInput): DebtInput {
     alertLevel,
     alertNote,
     totalAmount,
+    dueDate: cleanDueDate,
     currency: normalizeCurrency(input.currency),
   };
 }
@@ -289,6 +298,8 @@ const ALLOWED_USER_PROFILE_KEYS = new Set([
   'showWalletPrivacyToggle',
   'wallpaperId',
   'walletIcons',
+  'walletSummarySettings',
+  'uiScaleSettings',
 ]);
 
 export async function syncProfileToCloud(uid: string, profile: UserProfile): Promise<void> {
@@ -329,6 +340,8 @@ export async function syncProfileToCloud(uid: string, profile: UserProfile): Pro
     showWalletPrivacyToggle: profile.showWalletPrivacyToggle !== false,
     wallpaperId: sanitizeWallpaperId(profile.wallpaperId),
     walletIcons: sanitizeWalletIcons(profile.walletIcons),
+    walletSummarySettings: sanitizeWalletSummarySettings(profile.walletSummarySettings),
+    uiScaleSettings: sanitizeUiScaleSettings(profile.uiScaleSettings),
     updatedAt: serverTimestamp(),
   };
   try {
@@ -1108,22 +1121,22 @@ const DEFAULT_NATIVE_EXPORT_ADAPTER: NativeBackupExportAdapter = {
   isNativePlatform: () => Capacitor.isNativePlatform(),
   saveViaNativeMediaStore: async (fileName: string, content: string) => {
     try {
-      const bridge = (
-        window as Window & {
-          MoamenNative?: { saveDocumentFile?: (name: string, body: string) => string };
-        }
-      ).MoamenNative;
+      const win = typeof window !== 'undefined' ? (window as unknown as Record<string, unknown>) : null;
+      const bridge = (win?.MoamenNative || win?.MoamenNativeBridge) as
+        | { saveDocumentFile?: (name: string, body: string) => string }
+        | undefined;
       if (!bridge?.saveDocumentFile) return null;
       const raw = bridge.saveDocumentFile(fileName, content);
       const parsed = JSON.parse(raw) as {
         ok?: boolean;
         documentsUri?: string;
         shareUri?: string;
+        uri?: string;
       };
-      if (parsed?.ok && parsed.shareUri) {
+      if (parsed?.ok) {
         return {
-          uri: parsed.documentsUri || parsed.shareUri,
-          shareUri: parsed.shareUri,
+          uri: parsed.uri || parsed.documentsUri || parsed.shareUri || '',
+          shareUri: parsed.shareUri || parsed.uri || '',
         };
       }
       return null;
@@ -1218,6 +1231,8 @@ export async function exportFullBackupJSON(
       showWalletPrivacyToggle: profile.showWalletPrivacyToggle !== false,
       wallpaperId: sanitizeWallpaperId(profile.wallpaperId),
       walletIcons: sanitizeWalletIcons(profile.walletIcons),
+      walletSummarySettings: sanitizeWalletSummarySettings(profile.walletSummarySettings),
+      uiScaleSettings: sanitizeUiScaleSettings(profile.uiScaleSettings),
     },
     debts: debts.map((d) => ({
       direction: d.direction,
@@ -1307,7 +1322,20 @@ export async function exportFullBackupJSON(
     }
 
     if (!savedUri && !shareUri) {
-      throw lastWriteError || new Error('OS-PLUG-FILE-0013');
+      console.warn('[Moamen Export] Native filesystem write failed, using web blob fallback');
+      const blob = new Blob([jsonContent], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      return {
+        fileName,
+        platform: 'web',
+      };
     }
 
     const targetShareUri = shareUri || savedUri;
@@ -1426,6 +1454,8 @@ export function parseBackupJSONToState(
         parsed.profile.walletIcons !== undefined
           ? sanitizeWalletIcons(parsed.profile.walletIcons)
           : nextProfile.walletIcons,
+      walletSummarySettings: sanitizeWalletSummarySettings(parsed.profile.walletSummarySettings),
+      uiScaleSettings: sanitizeUiScaleSettings(parsed.profile.uiScaleSettings),
     };
   }
 
@@ -1441,9 +1471,9 @@ export function parseBackupJSONToState(
     const givenDate = /^\d{4}-\d{2}-\d{2}$/.test(String(d.givenDate))
       ? String(d.givenDate)
       : new Date().toISOString().slice(0, 10);
-    const dueDate = /^\d{4}-\d{2}-\d{2}$/.test(String(d.dueDate))
-      ? String(d.dueDate)
-      : new Date().toISOString().slice(0, 10);
+    const dueDate = d.dueDate && /^\d{4}-\d{2}-\d{2}$/.test(String(d.dueDate).trim())
+      ? String(d.dueDate).trim()
+      : null;
 
     const record: DebtRecord = {
       id,
@@ -1482,7 +1512,7 @@ export function parseBackupJSONToState(
     }
     importedDebts += 1;
   }
-  nextDebts.sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+  nextDebts.sort((a, b) => compareDueDates(a.dueDate, b.dueDate));
 
   const walletsByType = new Map<WalletType, WalletRecord>(
     current.wallets.map((w) => [w.walletType, { ...w }])
@@ -2035,7 +2065,9 @@ export async function pullUserBackupFromCloud(uid: string): Promise<{
           paidAmount: paid,
           currency: normalizeCurrency(d.currency),
           givenDate: String(d.givenDate || new Date().toISOString().slice(0, 10)),
-          dueDate: String(d.dueDate || new Date().toISOString().slice(0, 10)),
+          dueDate: d.dueDate && /^\d{4}-\d{2}-\d{2}$/.test(String(d.dueDate).trim())
+            ? String(d.dueDate).trim()
+            : null,
           installmentPlan: d.installmentPlan || 'دفعة واحدة',
           status: deriveDebtStatus(total, paid),
           notes: String(d.notes || '').slice(0, FIELD_LIMITS.notesMax),
@@ -2043,7 +2075,7 @@ export async function pullUserBackupFromCloud(uid: string): Promise<{
           alertNote: String(d.alertNote || '').slice(0, FIELD_LIMITS.alertNoteMax),
         };
       })
-      .sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+      .sort((a, b) => compareDueDates(a.dueDate, b.dueDate));
 
     const paymentsByDebt: Record<string, PaymentRecord[]> = {};
     if (data.paymentsByDebt && typeof data.paymentsByDebt === 'object') {

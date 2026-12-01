@@ -68,13 +68,18 @@ import {
   playNavigationSound,
   REFRESH_RATE_OPTIONS,
   RefreshRateHz,
+  applyUiScaleToDocument,
   DEFAULT_WALLET_ICONS,
   sanitizeNotificationSettings,
   sanitizeRefreshRateHz,
+  sanitizeUiScaleSettings,
   sanitizeWalletIcons,
   SectionIconStyleChoice,
   STATUS_COLOR_OPTIONS,
   stopNotificationTonePreview,
+  UI_SCALE_PRESET_SCALES,
+  UiScalePreset,
+  UiScaleSettings,
   WALLET_ICON_OPTIONS,
 } from '../data/customization';
 import {
@@ -175,6 +180,8 @@ interface SettingsModalProps {
         | 'showWalletPrivacyToggle'
         | 'wallpaperId'
         | 'walletIcons'
+        | 'walletSummarySettings'
+        | 'uiScaleSettings'
       >
     >
   ) => Promise<void>;
@@ -222,7 +229,7 @@ export function SettingsModal({
   navIconStyle,
   effectiveAppIconId,
   onClose,
-  onUpdateProfile,
+  onUpdateProfile: onCommitProfile,
   onRememberAuthMethod,
   onEmailSignIn,
   onEmailSignUp,
@@ -241,6 +248,12 @@ export function SettingsModal({
 }: SettingsModalProps) {
   const isAr = lang === 'ar';
   const t = STRINGS[lang];
+  const [draftProfile, setDraftProfile] = useState<UserProfile>(profile);
+  const [isDirty, setIsDirty] = useState(false);
+  const [savingSettings, setSavingSettings] = useState(false);
+  const [showUnsavedPrompt, setShowUnsavedPrompt] = useState(false);
+  const [pendingCloseAction, setPendingCloseAction] = useState<(() => void) | null>(null);
+
   const [nameInput, setNameInput] = useState(profile.displayName);
   const [statusLabelInput, setStatusLabelInput] = useState(profile.statusLabel);
   const [savingName, setSavingName] = useState(false);
@@ -280,9 +293,64 @@ export function SettingsModal({
   const scrollBodyRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    setDraftProfile(profile);
     setNameInput(profile.displayName);
     setStatusLabelInput(profile.statusLabel);
-  }, [profile.displayName, profile.statusLabel]);
+    setIsDirty(false);
+  }, [profile]);
+
+  function handleAttemptCloseModal() {
+    if (isDirty) {
+      setPendingCloseAction(() => onClose);
+      setShowUnsavedPrompt(true);
+    } else {
+      onClose();
+    }
+  }
+
+  function handleAttemptBackFromFolder() {
+    if (isDirty) {
+      setPendingCloseAction(() => () => {
+        setOpenFolder(null);
+        scrollBodyRef.current?.scrollTo({ top: 0 });
+      });
+      setShowUnsavedPrompt(true);
+    } else {
+      setOpenFolder(null);
+      scrollBodyRef.current?.scrollTo({ top: 0 });
+    }
+  }
+
+  function queueProfileUpdate(patch: Partial<UserProfile>) {
+    setDraftProfile((prev) => {
+      const next = { ...prev, ...patch };
+      if (patch.navIcons) next.navIcons = { ...(prev.navIcons || {}), ...patch.navIcons };
+      if (patch.sectionIconStyles) next.sectionIconStyles = { ...(prev.sectionIconStyles || {}), ...patch.sectionIconStyles };
+      if (patch.pageSettings) next.pageSettings = { ...(prev.pageSettings || {}), ...patch.pageSettings };
+      if (patch.notificationSettings) next.notificationSettings = sanitizeNotificationSettings({ ...sanitizeNotificationSettings(prev.notificationSettings), ...patch.notificationSettings });
+      if (patch.walletIcons) next.walletIcons = sanitizeWalletIcons({ ...sanitizeWalletIcons(prev.walletIcons), ...patch.walletIcons });
+      if (patch.walletSummarySettings) next.walletSummarySettings = patch.walletSummarySettings;
+      if (patch.uiScaleSettings) next.uiScaleSettings = sanitizeUiScaleSettings(patch.uiScaleSettings);
+      return next;
+    });
+    setIsDirty(true);
+    if (patch.uiScaleSettings !== undefined) {
+      applyUiScaleToDocument(patch.uiScaleSettings);
+    }
+  }
+
+  const onUpdateProfile = queueProfileUpdate;
+
+  async function handleSaveSettings() {
+    setSavingSettings(true);
+    try {
+      await onCommitProfile(draftProfile);
+      setIsDirty(false);
+      showToast(isAr ? 'تم حفظ التعديلات والنسخ بنجاح' : 'Settings saved & backed up');
+    } finally {
+      setSavingSettings(false);
+    }
+  }
 
   useEffect(() => {
     if (!isOpen) {
@@ -351,32 +419,30 @@ export function SettingsModal({
     if (!isOpen || openFolder === null) return;
     const onBack = (e: Event) => {
       e.preventDefault();
-      setOpenFolder(null);
-      scrollBodyRef.current?.scrollTo({ top: 0 });
+      handleAttemptBackFromFolder();
     };
     window.addEventListener('moamen:back', onBack);
     return () => window.removeEventListener('moamen:back', onBack);
-  }, [isOpen, openFolder]);
+  }, [isOpen, openFolder, isDirty]);
 
   const { swipeHandlers, cardStyle } = useSwipeBack(isOpen, () => {
     if (openFolder !== null) {
-      setOpenFolder(null);
-      scrollBodyRef.current?.scrollTo({ top: 0 });
+      handleAttemptBackFromFolder();
     } else {
-      onClose();
+      handleAttemptCloseModal();
     }
   });
 
   if (!isOpen) return null;
   const currentNavIcons: NavIconsConfig = {
     ...DEFAULT_NAV_ICONS,
-    ...(profile.navIcons || {}),
+    ...(draftProfile.navIcons || {}),
   };
-  const currentIconSize = profile.iconSize || 'sm';
-  const currentNavIconSize = profile.navIconSize ?? currentIconSize;
-  const currentAvatarSize = profile.avatarSize || 'md';
-  const currentProfileAvatarSize = profile.profileAvatarSize ?? currentAvatarSize;
-  const currentWalletImageSize = profile.walletImageSize ?? currentAvatarSize;
+  const currentIconSize = draftProfile.iconSize || 'sm';
+  const currentNavIconSize = draftProfile.navIconSize ?? currentIconSize;
+  const currentAvatarSize = draftProfile.avatarSize || 'md';
+  const currentProfileAvatarSize = draftProfile.profileAvatarSize ?? currentAvatarSize;
+  const currentWalletImageSize = draftProfile.walletImageSize ?? currentAvatarSize;
 
   const currentIconCfg = getIconSizeConfig(currentIconSize);
   const currentNavBarCfg = getIconSizeConfig(currentNavIconSize);
@@ -403,27 +469,28 @@ export function SettingsModal({
     AVATAR_SIZE_OPTIONS.findIndex((o) => o.id === currentWalletImageSize)
   );
 
-  const currentIconStyle: IconStyleId = profile.iconStyle || 'samsung';
-  const currentSectionStyles = profile.sectionIconStyles || {};
-  const currentStatusColor = profile.statusColor || 'green';
+  const currentIconStyle: IconStyleId = draftProfile.iconStyle || 'samsung';
+  const currentSectionStyles = draftProfile.sectionIconStyles || {};
+  const currentStatusColor = draftProfile.statusColor || 'green';
   const statusColorCfg = getStatusColorConfig(currentStatusColor);
-  const followPhoneTheme = Boolean(profile.followPhoneTheme);
-  const autoAppIconByTheme = Boolean(profile.autoAppIconByTheme);
-  const navSoundEnabled = profile.navSoundEnabled !== false;
-  const currentRefreshRate: RefreshRateHz = sanitizeRefreshRateHz(profile.refreshRateHz);
+  const followPhoneTheme = Boolean(draftProfile.followPhoneTheme);
+  const autoAppIconByTheme = Boolean(draftProfile.autoAppIconByTheme);
+  const navSoundEnabled = draftProfile.navSoundEnabled !== false;
+  const currentRefreshRate: RefreshRateHz = sanitizeRefreshRateHz(draftProfile.refreshRateHz);
   const notifSettings: NotificationSettings = sanitizeNotificationSettings(
-    profile.notificationSettings
+    draftProfile.notificationSettings
   );
-  const hideAmounts = Boolean(profile.hideAmounts);
-  const showPrivacyToggle = profile.showPrivacyToggle !== false;
-  const hideWalletAmounts = Boolean(profile.hideWalletAmounts);
-  const showWalletPrivacyToggle = profile.showWalletPrivacyToggle !== false;
-  const currentWalletIcons = sanitizeWalletIcons(profile.walletIcons);
+  const hideAmounts = Boolean(draftProfile.hideAmounts);
+  const showPrivacyToggle = draftProfile.showPrivacyToggle !== false;
+  const hideWalletAmounts = Boolean(draftProfile.hideWalletAmounts);
+  const showWalletPrivacyToggle = draftProfile.showWalletPrivacyToggle !== false;
+  const currentWalletIcons = sanitizeWalletIcons(draftProfile.walletIcons);
   const currentToneMeta = NOTIFICATION_TONE_OPTIONS.find((o) => o.id === notifSettings.alertTone);
   const longToneOptions = NOTIFICATION_TONE_OPTIONS.filter((o) => o.isLong);
   const shortToneOptions = NOTIFICATION_TONE_OPTIONS.filter((o) => !o.isLong);
-  const currentGlobalWallpaper = getWallpaperById(profile.wallpaperId);
+  const currentGlobalWallpaper = getWallpaperById(draftProfile.wallpaperId);
   const isNativeNotif = isNativeNotificationBridgeAvailable();
+  const currentUiScale = sanitizeUiScaleSettings(draftProfile.uiScaleSettings);
 
   const sampleNotifDebt: DebtRecord = {
     id: 'preview',
@@ -683,10 +750,10 @@ export function SettingsModal({
   }
 
   function updatePageCustom(pageKey: AppPageKey, patch: Partial<PageCustomSettings>) {
-    const existing = profile.pageSettings?.[pageKey] || {};
+    const existing = draftProfile.pageSettings?.[pageKey] || {};
     onUpdateProfile({
       pageSettings: {
-        ...(profile.pageSettings || {}),
+        ...(draftProfile.pageSettings || {}),
         [pageKey]: {
           ...existing,
           ...patch,
@@ -703,7 +770,7 @@ export function SettingsModal({
       aria-modal="true"
       aria-labelledby="settings-title"
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget) handleAttemptCloseModal();
       }}
     >
       <div
@@ -716,11 +783,7 @@ export function SettingsModal({
             {activeFolderMeta ? (
               <button
                 type="button"
-                onClick={() => {
-                  setOpenFolder(null);
-                  if (navSoundEnabled) playNavigationSound('prev');
-                  scrollBodyRef.current?.scrollTo({ top: 0 });
-                }}
+                onClick={handleAttemptBackFromFolder}
                 aria-label={isAr ? 'رجوع للمجلدات' : 'Back to folders'}
                 className="w-8 h-8 flex items-center justify-center rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 cursor-pointer shrink-0 transition-colors"
               >
@@ -750,7 +813,7 @@ export function SettingsModal({
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleAttemptCloseModal}
             aria-label={isAr ? 'إغلاق' : 'Close'}
             className="w-9 h-9 flex items-center justify-center rounded-full text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
           >
@@ -1978,6 +2041,113 @@ export function SettingsModal({
           {openFolder === 'icons_sizes' && (
           <section className="space-y-4">
 
+            {/* UI Size: Auto-fit to 3168x1440 (~20:9) + Manual Presets & Slider */}
+            <div className="space-y-3 bg-emerald-50/70 dark:bg-emerald-950/40 border border-emerald-200/80 dark:border-emerald-800/80 rounded-2xl p-4">
+              <div className="flex items-start justify-between gap-2">
+                <div className="space-y-0.5">
+                  <div className="flex items-center gap-1.5">
+                    <Maximize2 className={`w-4 h-4 ${theme.accentText}`} />
+                    <h3 className="text-xs font-bold text-slate-900 dark:text-white">
+                      {isAr ? 'حجم الواجهة (تكبير وتصغير التطبيق)' : 'UI Size (App Scaling)'}
+                    </h3>
+                  </div>
+                  <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                    {isAr
+                      ? 'ملاءمة تلقائية لشاشات 3168×1440 والأجهزة المختلفة مع إمكانية التكبير والتصغير بنسب دقيقة'
+                      : 'Auto-fits 3168×1440 and all devices proportionally, with fine custom scaling'}
+                  </p>
+                </div>
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold font-mono-num bg-white/90 dark:bg-slate-900/80 text-emerald-700 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-700">
+                  {currentUiScale.preset === 'custom'
+                    ? `${currentUiScale.customPercent}%`
+                    : currentUiScale.preset === 'auto'
+                    ? isAr
+                      ? 'تلقائي'
+                      : 'Auto'
+                    : `${Math.round(UI_SCALE_PRESET_SCALES[currentUiScale.preset as keyof typeof UI_SCALE_PRESET_SCALES] * 100)}%`}
+                </span>
+              </div>
+
+              {/* Presets: Auto (match my device) [DEFAULT], Extra Small, Small, Medium, Large, Extra Large */}
+              <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
+                {[
+                  { id: 'auto', labelAr: 'تلقائي', labelEn: 'Auto', badgeAr: 'افتراضي', badgeEn: 'Default' },
+                  { id: 'xs', labelAr: 'صغير جداً', labelEn: 'X-Small', badgeAr: '85%', badgeEn: '85%' },
+                  { id: 'sm', labelAr: 'صغير', labelEn: 'Small', badgeAr: '92%', badgeEn: '92%' },
+                  { id: 'md', labelAr: 'متوسط', labelEn: 'Medium', badgeAr: '100%', badgeEn: '100%' },
+                  { id: 'lg', labelAr: 'كبير', labelEn: 'Large', badgeAr: '108%', badgeEn: '108%' },
+                  { id: 'xl', labelAr: 'كبير جداً', labelEn: 'X-Large', badgeAr: '116%', badgeEn: '116%' },
+                ].map((preset) => {
+                  const selected = currentUiScale.preset === preset.id;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => {
+                        const nextScale: UiScaleSettings = {
+                          preset: preset.id as UiScalePreset,
+                          customPercent:
+                            preset.id === 'xs'
+                              ? 85
+                              : preset.id === 'sm'
+                              ? 92
+                              : preset.id === 'md'
+                              ? 100
+                              : preset.id === 'lg'
+                              ? 108
+                              : preset.id === 'xl'
+                              ? 116
+                              : 100,
+                        };
+                        onUpdateProfile({ uiScaleSettings: nextScale });
+                      }}
+                      className={`h-11 p-1 rounded-xl flex flex-col items-center justify-center cursor-pointer transition-all ${
+                        selected
+                          ? `${theme.accentBg} text-white shadow-xs`
+                          : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border border-slate-200/80 dark:border-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      <span className="text-[10px] font-bold truncate leading-tight">
+                        {isAr ? preset.labelAr : preset.labelEn}
+                      </span>
+                      <span className={`text-[9px] ${selected ? 'text-white/80' : 'text-slate-400'}`}>
+                        {isAr ? preset.badgeAr : preset.badgeEn}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Fine control slider from 80% to 130% */}
+              <div className="space-y-1.5 pt-1">
+                <div className="flex items-center justify-between text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                  <span>{isAr ? 'التحكم الدقيق في النسبة' : 'Fine Scale Slider'}</span>
+                  <span className="font-mono-num font-bold">{currentUiScale.customPercent}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={80}
+                  max={130}
+                  step={1}
+                  value={currentUiScale.customPercent}
+                  onChange={(e) => {
+                    const percent = Number(e.target.value);
+                    const nextScale: UiScaleSettings = {
+                      preset: 'custom',
+                      customPercent: percent,
+                    };
+                    onUpdateProfile({ uiScaleSettings: nextScale });
+                  }}
+                  className="w-full accent-emerald-500 cursor-pointer"
+                />
+                <div className="flex justify-between text-[9px] text-slate-400 font-mono-num">
+                  <span>80%</span>
+                  <span>100% ({isAr ? 'افتراضي' : 'Default'})</span>
+                  <span>130%</span>
+                </div>
+              </div>
+            </div>
+
             {/* 1. Profile Picture Size (Independent) */}
             <div className="space-y-2 bg-slate-50 dark:bg-slate-800/60 rounded-2xl p-3.5">
               <div className="flex items-center justify-between gap-2">
@@ -3045,7 +3215,112 @@ export function SettingsModal({
           </div>
           )}
         </div>
+
+        {/* Fixed Bottom Save Button on EVERY settings page / folder */}
+        <div className="p-3 bg-white/95 dark:bg-slate-900/95 border-t border-slate-200/80 dark:border-slate-800 flex items-center justify-between gap-3 shrink-0">
+          <div className="flex items-center gap-1.5 min-w-0">
+            {isDirty ? (
+              <span className="flex items-center gap-1.5 text-[11px] font-bold text-amber-600 dark:text-amber-400">
+                <span className="w-2 h-2 rounded-full bg-amber-500 animate-pulse shrink-0" />
+                <span className="truncate">{isAr ? 'تغييرات غير محفوظة' : 'Unsaved changes'}</span>
+              </span>
+            ) : (
+              <span className="flex items-center gap-1.5 text-[11px] font-medium text-slate-400 dark:text-slate-500">
+                <Check className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                <span className="truncate">{isAr ? 'كل التغييرات محفوظة' : 'All saved'}</span>
+              </span>
+            )}
+          </div>
+
+          <button
+            type="button"
+            disabled={savingSettings}
+            onClick={() => void handleSaveSettings()}
+            className={`min-h-[44px] px-6 text-xs font-bold text-white ${theme.accentBg} ${theme.accentBgHover} disabled:opacity-50 rounded-xl cursor-pointer flex items-center justify-center gap-2 shadow-sm transition-all active:scale-95`}
+          >
+            <Check className="w-4 h-4" />
+            <span>{savingSettings ? (isAr ? 'جاري الحفظ...' : 'Saving...') : (isAr ? 'حفظ' : 'Save')}</span>
+          </button>
+        </div>
       </div>
+
+      {/* Unsaved Changes Confirmation Modal */}
+      {showUnsavedPrompt && (
+        <div
+          className="fixed inset-0 z-60 bg-black/55 backdrop-blur-xs flex items-center justify-center p-4"
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="unsaved-settings-prompt-title"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div
+            dir={isAr ? 'rtl' : 'ltr'}
+            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 max-w-sm w-full space-y-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="space-y-1.5">
+              <h3
+                id="unsaved-settings-prompt-title"
+                className="text-sm font-bold text-slate-900 dark:text-white"
+              >
+                {isAr ? 'تغييرات غير محفوظة' : 'Unsaved Changes'}
+              </h3>
+              <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                {isAr
+                  ? 'لديك تغييرات في الإعدادات لم يتم حفظها. هل ترغب في حفظ التغييرات أم تجاهلها؟'
+                  : 'You have unsaved changes in settings. Do you want to save or discard?'}
+              </p>
+            </div>
+
+            <div className="flex flex-col gap-2 pt-1">
+              {/* 1. Primary choice: Save changes and leave */}
+              <button
+                type="button"
+                disabled={savingSettings}
+                onClick={async () => {
+                  await handleSaveSettings();
+                  const action = pendingCloseAction;
+                  setPendingCloseAction(null);
+                  setShowUnsavedPrompt(false);
+                  if (action) action();
+                }}
+                className={`w-full min-h-[44px] rounded-xl text-xs font-bold text-white ${theme.accentBg} ${theme.accentBgHover} cursor-pointer flex items-center justify-center gap-1.5 shadow-sm`}
+              >
+                <Check className="w-4 h-4" />
+                <span>{isAr ? 'حفظ ومغادرة' : 'Save changes and leave'}</span>
+              </button>
+
+              {/* 2. Discard and leave */}
+              <button
+                type="button"
+                onClick={() => {
+                  setDraftProfile(profile);
+                  setIsDirty(false);
+                  const action = pendingCloseAction;
+                  setPendingCloseAction(null);
+                  setShowUnsavedPrompt(false);
+                  if (action) action();
+                }}
+                className="w-full min-h-[44px] rounded-xl text-xs font-semibold text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/40 hover:bg-red-100 dark:hover:bg-red-900/40 cursor-pointer flex items-center justify-center"
+              >
+                {isAr ? 'تجاهل التغييرات' : 'Discard changes'}
+              </button>
+
+              {/* 3. Cancel (stay on page) */}
+              <button
+                type="button"
+                onClick={() => {
+                  setShowUnsavedPrompt(false);
+                  setPendingCloseAction(null);
+                }}
+                className="w-full min-h-[40px] rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 cursor-pointer flex items-center justify-center"
+              >
+                {isAr ? 'إلغاء' : 'Cancel'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

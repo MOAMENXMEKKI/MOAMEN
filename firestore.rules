@@ -226,6 +226,8 @@ service cloud.firestore {
         && (!('showWalletPrivacyToggle' in data) || data.showWalletPrivacyToggle is bool)
         && (!('wallpaperId' in data) || isValidWallpaperId(data.wallpaperId))
         && (!('walletIcons' in data) || isValidWalletIconsMap(data.walletIcons))
+        && (!('walletSummarySettings' in data) || data.walletSummarySettings is map)
+        && (!('uiScaleSettings' in data) || data.uiScaleSettings is map)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -262,7 +264,7 @@ service cloud.firestore {
         && data.paidAmount is number && data.paidAmount >= 0 && data.paidAmount <= data.totalAmount
         && isValidCurrency(data.currency)
         && isValidDateString(data.givenDate)
-        && isValidDateString(data.dueDate)
+        && (data.dueDate == null || data.dueDate == '' || isValidDateString(data.dueDate))
         && data.installmentPlan in ['دفعة واحدة', 'أقساط شهرية', 'دفعات مرنة']
         && isValidDebtStatus(data.totalAmount, data.paidAmount, data.status)
         && data.notes is string && data.notes.size() <= 500

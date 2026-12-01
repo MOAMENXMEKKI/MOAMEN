@@ -1067,6 +1067,15 @@ export function BackupFilesPanel({
                 </button>
               </div>
 
+              <div className="p-2.5 rounded-xl bg-emerald-50/80 dark:bg-emerald-950/40 border border-emerald-200/70 dark:border-emerald-800/60 text-[11px] text-emerald-800 dark:text-emerald-300 leading-relaxed flex items-start gap-2">
+                <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                <span>
+                  {isAr
+                    ? 'تسجيل مباشر برقم الهاتف والرمز السري: يعمل فوراً وبأمان تام دون انتظار رسائل SMS أو مشاكل حجب الشبكات.'
+                    : 'Direct phone + secret code backup: Works instantly and securely without SMS carrier delays.'}
+                </span>
+              </div>
+
               <input
                 type="tel"
                 inputMode="tel"
@@ -1091,8 +1100,8 @@ export function BackupFilesPanel({
                   }}
                   placeholder={
                     isAr
-                      ? 'كلمة المرور أو الكود (6 أحرف أو أرقام فأكثر)'
-                      : 'Password / Code (min 6 chars)'
+                      ? 'الرمز السري / كلمة المرور (6 أحرف أو أرقام فأكثر)'
+                      : 'Secret Code / Password (min 6 chars)'
                   }
                   className="w-full h-10 px-3 pe-10 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl"
                 />
@@ -1117,12 +1126,24 @@ export function BackupFilesPanel({
                     : 'Please wait...'
                   : phoneMode === 'signup'
                   ? isAr
-                    ? 'إنشاء حساب برقم الهاتف'
-                    : 'Create Account with Phone'
+                    ? 'إنشاء حساب برقم الهاتف وحفظ النسخة'
+                    : 'Create Account & Enable Backup'
                   : isAr
-                  ? 'دخول برقم الهاتف'
-                  : 'Sign In with Phone'}
+                  ? 'دخول برقم الهاتف والرمز السري'
+                  : 'Sign In with Phone & Secret Code'}
               </button>
+
+              <details className="text-[11px] text-slate-500 dark:text-slate-400 group cursor-pointer pt-1">
+                <summary className="hover:text-slate-700 dark:hover:text-slate-300 font-semibold list-none flex items-center justify-between">
+                  <span>{isAr ? 'ℹ️ كيف يعمل التحقق برقم الهاتف؟' : 'ℹ️ How phone backup works'}</span>
+                  <span className="text-[10px] text-emerald-600 font-bold group-open:rotate-180 transition-transform">▼</span>
+                </summary>
+                <p className="mt-1.5 p-2 rounded-lg bg-slate-100 dark:bg-slate-800/80 leading-relaxed text-[10.5px]">
+                  {isAr
+                    ? 'تم تصميم هذا النظام ليعمل برقم هاتفك ورمزك السري مباشرة لضمان عدم توقف النسخ في حال تأخر أو حظر رسائل SMS من شركات المحمول. في حال تفعيل رسائل SMS عبر Firebase مستقبلاً، يتطلب ذلك ترقية الحساب إلى خطة Blaze وتسجيل بصمات SHA-1 و SHA-256 للتطبيق في Firebase Console.'
+                    : 'This system operates with your phone number and secret PIN directly so backup never stalls due to SMS carrier restrictions. For SMS OTP, Firebase requires Blaze plan and SHA certificate registration in Firebase console.'}
+                </p>
+              </details>
             </form>
           )}
 

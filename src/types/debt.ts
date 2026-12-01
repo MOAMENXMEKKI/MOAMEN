@@ -76,6 +76,31 @@ export const FIELD_LIMITS = {
   maxAmount: 1000000000,
 } as const;
 
+export interface WalletSummaryCardVisibility {
+  walletsTotal: boolean;
+  owedToMe: boolean;
+  iOwe: boolean;
+}
+
+export type WalletSummaryLayout = 'compact_row' | 'standard_card' | 'pills';
+export type WalletSummaryPosition = 'top' | 'bottom' | 'docked_start' | 'docked_end';
+export type WalletSummaryCardId = 'walletsTotal' | 'owedToMe' | 'iOwe';
+
+export interface WalletSummarySettings {
+  size: 'sm' | 'md' | 'lg';
+  layout: WalletSummaryLayout;
+  position: WalletSummaryPosition;
+  order: WalletSummaryCardId[];
+  visibleCards: WalletSummaryCardVisibility;
+}
+
+export type UiScalePreset = 'auto' | 'xs' | 'sm' | 'md' | 'lg' | 'xl';
+
+export interface UiScaleSettings {
+  preset: UiScalePreset;
+  percent: number; // 80 - 130
+}
+
 export interface UserProfile {
   uid: string;
   displayName: string;
@@ -109,6 +134,8 @@ export interface UserProfile {
   showWalletPrivacyToggle?: boolean;
   wallpaperId?: WallpaperId;
   walletIcons?: WalletIconsConfig;
+  walletSummarySettings?: WalletSummarySettings;
+  uiScaleSettings?: UiScaleSettings;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -126,7 +153,7 @@ export interface DebtRecord {
   paidAmount: number;
   currency: Currency | string;
   givenDate: string;
-  dueDate: string;
+  dueDate: string | null;
   installmentPlan: InstallmentPlan;
   status: DebtStatus;
   notes: string;
@@ -146,7 +173,7 @@ export interface DebtInput {
   totalAmount: number;
   currency: Currency | string;
   givenDate: string;
-  dueDate: string;
+  dueDate: string | null;
   installmentPlan: InstallmentPlan;
   notes: string;
   alertLevel?: PersonAlertLevel;
@@ -239,8 +266,12 @@ export function deriveDebtStatus(totalAmount: number, paidAmount: number): DebtS
   return 'نشط';
 }
 
-export function getDaysUntilDue(dueDate: string): number {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(dueDate)) return 0;
+export function hasDueDate(dueDate?: string | null): boolean {
+  return Boolean(dueDate && /^\d{4}-\d{2}-\d{2}$/.test(dueDate));
+}
+
+export function getDaysUntilDue(dueDate?: string | null): number | null {
+  if (!dueDate || !/^\d{4}-\d{2}-\d{2}$/.test(dueDate)) return null;
   const todayStr = getTodayISO();
   const [ty, tm, td] = todayStr.split('-').map(Number);
   const [dy, dm, dd] = dueDate.split('-').map(Number);
@@ -249,11 +280,21 @@ export function getDaysUntilDue(dueDate: string): number {
   return Math.round((dueUtc - todayUtc) / 86400000);
 }
 
+export function compareDueDates(a?: string | null, b?: string | null): number {
+  const hasA = hasDueDate(a);
+  const hasB = hasDueDate(b);
+  if (!hasA && !hasB) return 0;
+  if (!hasA) return 1; // undated debts placed after dated ones
+  if (!hasB) return -1;
+  return (a as string).localeCompare(b as string);
+}
+
 export function getCollectionUrgency(debt: DebtRecord): CollectionUrgency {
   if (debt.status === 'محصل' || getRemainingAmount(debt) <= 0) {
     return 'settled';
   }
   const diff = getDaysUntilDue(debt.dueDate);
+  if (diff === null) return 'upcoming';
   if (diff < 0) return 'overdue';
   if (diff === 0) return 'due_today';
   if (diff <= 7) return 'due_soon';
@@ -263,6 +304,7 @@ export function getCollectionUrgency(debt: DebtRecord): CollectionUrgency {
 export function formatDueCountdown(debt: DebtRecord, lang: AppLanguage = 'ar'): string {
   if (debt.status === 'محصل') return lang === 'ar' ? 'تم السداد بالكامل' : 'Settled';
   const diff = getDaysUntilDue(debt.dueDate);
+  if (diff === null) return lang === 'ar' ? 'بدون تاريخ' : 'No date';
   if (lang === 'en') {
     if (diff < -1) return `${Math.abs(diff)}d overdue`;
     if (diff === -1) return '1d overdue';
@@ -303,8 +345,10 @@ export function formatDisplayMoney(
   return hidden ? MASKED_AMOUNT : formatMoney(amount, currency);
 }
 
-export function formatArabicDate(isoDate: string, lang: AppLanguage = 'ar'): string {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return isoDate;
+export function formatArabicDate(isoDate?: string | null, lang: AppLanguage = 'ar'): string {
+  if (!isoDate || !/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) {
+    return lang === 'ar' ? 'بدون تاريخ' : 'No date';
+  }
   const [y, m, d] = isoDate.split('-').map(Number);
   const date = new Date(y, m - 1, d);
   return new Intl.DateTimeFormat(lang === 'ar' ? 'ar-EG' : 'en-US', {
@@ -316,16 +360,19 @@ export function formatArabicDate(isoDate: string, lang: AppLanguage = 'ar'): str
 
 export function buildWhatsAppReminder(debt: DebtRecord): string {
   const remaining = getRemainingAmount(debt);
+  const dueDateText = hasDueDate(debt.dueDate)
+    ? formatArabicDate(debt.dueDate, 'ar')
+    : 'بدون تاريخ محدد';
   return [
     `السلام عليكم أ/ ${debt.debtorName}`,
     `تذكير ودي بخصوص (${debt.title})`,
     `المبلغ المتبقي: ${formatMoney(remaining, debt.currency)}`,
-    `موعد الاستحقاق: ${formatArabicDate(debt.dueDate, 'ar')}`,
+    `موعد الاستحقاق: ${dueDateText}`,
     `تحياتي وتقديري.`,
   ].join('\n');
 }
 
-export function exportDebtsToCSV(debts: DebtRecord[]): void {
+export async function exportDebtsToCSV(debts: DebtRecord[]): Promise<void> {
   const headers = [
     'النوع',
     'اسم الشخص',
@@ -341,7 +388,7 @@ export function exportDebtsToCSV(debts: DebtRecord[]): void {
     'ملاحظات',
   ];
 
-  const escapeCsv = (val: string | number) => {
+  const escapeCsv = (val: string | number | null | undefined) => {
     const str = String(val ?? '');
     if (str.includes(',') || str.includes('"') || str.includes('\n')) {
       return `"${str.replace(/"/g, '""')}"`;
@@ -360,7 +407,7 @@ export function exportDebtsToCSV(debts: DebtRecord[]): void {
       getRemainingAmount(d),
       d.currency,
       d.givenDate,
-      d.dueDate,
+      d.dueDate || 'بدون تاريخ',
       d.status,
       d.notes,
     ]
@@ -369,11 +416,31 @@ export function exportDebtsToCSV(debts: DebtRecord[]): void {
   );
 
   const csvContent = '\uFEFF' + [headers.join(','), ...rows].join('\n');
+  const fileName = `hesabaty-debts-${getTodayISO()}.csv`;
+
+  // Native Android export support via MoamenNative bridge
+  if (typeof window !== 'undefined') {
+    const bridge = (
+      window as Window & {
+        MoamenNative?: { saveDocumentFile?: (name: string, content: string) => string };
+      }
+    ).MoamenNative;
+    if (bridge?.saveDocumentFile) {
+      try {
+        bridge.saveDocumentFile(fileName, csvContent);
+        return;
+      } catch (err) {
+        console.warn('[CSV Export] Native bridge save failed, falling back:', err);
+      }
+    }
+  }
+
+  // Web fallback: blob download link
   const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
-  link.download = `hesabaty-debts-${getTodayISO()}.csv`;
+  link.download = fileName;
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
@@ -415,6 +482,8 @@ export interface HesabatyBackupPayload {
     showWalletPrivacyToggle?: boolean;
     wallpaperId?: WallpaperId;
     walletIcons?: WalletIconsConfig;
+    walletSummarySettings?: WalletSummarySettings;
+    uiScaleSettings?: UiScaleSettings;
   };
   debts: Array<{
     direction: DebtDirection;
@@ -427,7 +496,7 @@ export interface HesabatyBackupPayload {
     paidAmount: number;
     currency: string;
     givenDate: string;
-    dueDate: string;
+    dueDate: string | null;
     installmentPlan: InstallmentPlan;
     notes: string;
     alertLevel?: PersonAlertLevel;

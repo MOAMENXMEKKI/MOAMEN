@@ -8,6 +8,12 @@
     --moamen-motion-ms: 135ms;
     --moamen-swipe-ms: 165ms;
     --moamen-ease: cubic-bezier(0.16, 0.98, 0.22, 1);
+    --moamen-ui-scale: 1;
+  }
+
+  html {
+    font-size: calc(16px * var(--moamen-ui-scale, 1));
+    overflow-x: hidden;
   }
 
   html,
@@ -17,6 +23,11 @@
     overscroll-behavior-x: none;
     -webkit-tap-highlight-color: transparent;
     -webkit-overflow-scrolling: touch;
+    min-height: 100dvh;
+    padding-top: env(safe-area-inset-top, 0px);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+    padding-left: env(safe-area-inset-left, 0px);
+    padding-right: env(safe-area-inset-right, 0px);
   }
 
   button,

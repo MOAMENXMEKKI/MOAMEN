@@ -10,11 +10,23 @@ import {
   Plus,
   RotateCcw,
   SlidersHorizontal,
+  ArrowDown,
+  ArrowUp,
+  Check,
+  Eye,
+  EyeOff,
+  LayoutGrid,
+  ListChecks,
+  Palette,
+  Plus,
+  RotateCcw,
+  SlidersHorizontal,
   Trash2,
   X,
 } from 'lucide-react';
 import {
   CUSTOM_APP_ICON_OPTIONS,
+  DEFAULT_WALLET_SUMMARY_SETTINGS,
   getAvatarSizeConfig,
   getIconSizeConfig,
   getPageScaleConfig,
@@ -24,9 +36,15 @@ import {
   PRESET_WALLET_APPS,
   sanitizeAnyWalletIconId,
   sanitizeWalletIcons,
+  sanitizeWalletSummarySettings,
   WALLET_ICON_OPTIONS,
   WalletIconId,
   WalletIconsConfig,
+  WalletSummaryCardId,
+  WalletSummaryLayout,
+  WalletSummaryPosition,
+  WalletSummarySettings,
+  WalletSummarySize,
 } from '../data/customization';
 import { ThemeConfig } from '../data/themes';
 import {
@@ -77,6 +95,8 @@ interface WalletsViewProps {
   ) => Promise<void>;
   onToggleHidden: (walletId: string, isHidden: boolean) => Promise<void>;
   onOpenPageSettings: () => void;
+  summarySettings?: WalletSummarySettings;
+  onUpdateSummarySettings?: (settings: WalletSummarySettings) => void;
 }
 
 const BUILTIN_WALLET_NAMES: Record<'instapay' | 'vodafone_cash' | 'cash', string> = {
@@ -142,6 +162,8 @@ export function WalletsView({
   onClearTransactions,
   onToggleHidden,
   onOpenPageSettings,
+  summarySettings,
+  onUpdateSummarySettings,
 }: WalletsViewProps) {
   const scaleCfg = getPageScaleConfig(pageScale);
   const iconCfg = getIconSizeConfig(iconSize);
@@ -192,7 +214,37 @@ export function WalletsView({
   const [partialWalletFilter, setPartialWalletFilter] = useState<'all' | WalletType>('all');
   const [selectedClearIds, setSelectedClearIds] = useState<string[]>([]);
   const [partialRevertBalances, setPartialRevertBalances] = useState(false);
-  const [deleteAllBusy, setDeleteAllBusy] = useState(false);
+  const [summaryControlsOpen, setSummaryControlsOpen] = useState(false);
+  const activeSummarySettings = sanitizeWalletSummarySettings(summarySettings);
+
+  const handleUpdateSummarySettings = (patch: Partial<WalletSummarySettings>) => {
+    const next = sanitizeWalletSummarySettings({
+      ...activeSummarySettings,
+      ...patch,
+    });
+    onUpdateSummarySettings?.(next);
+  };
+
+  const handleMoveCard = (id: WalletSummaryCardId, dir: 'up' | 'down') => {
+    const order = [...activeSummarySettings.order];
+    const index = order.indexOf(id);
+    if (index === -1) return;
+    const targetIndex = dir === 'up' ? index - 1 : index + 1;
+    if (targetIndex < 0 || targetIndex >= order.length) return;
+    const temp = order[index];
+    order[index] = order[targetIndex];
+    order[targetIndex] = temp;
+    handleUpdateSummarySettings({ order });
+  };
+
+  const handleToggleCardVisibility = (id: WalletSummaryCardId) => {
+    handleUpdateSummarySettings({
+      visibility: {
+        ...activeSummarySettings.visibility,
+        [id]: !activeSummarySettings.visibility[id],
+      },
+    });
+  };
 
   const activeWallet = activeWalletId
     ? wallets.find((w) => w.id === activeWalletId) || null
@@ -387,6 +439,201 @@ export function WalletsView({
         )}
       </div>
 
+  const summaryCardsMeta: Record<
+    WalletSummaryCardId,
+    { labelAr: string; labelEn: string; amount: number; colorClass: string; bgClass: string; borderClass: string }
+  > = {
+    total: {
+      labelAr: 'مجموع المحافظ',
+      labelEn: 'Total Wallets',
+      amount: netWorthSummary.walletsTotal,
+      colorClass: 'text-slate-900 dark:text-white',
+      bgClass: 'bg-slate-50/90 dark:bg-slate-800/60',
+      borderClass: 'border-slate-200/70 dark:border-slate-700/60',
+    },
+    owedToMe: {
+      labelAr: 'لي عند الناس',
+      labelEn: 'Owed to Me',
+      amount: netWorthSummary.owedToMe,
+      colorClass: 'text-emerald-700 dark:text-emerald-400',
+      bgClass: 'bg-emerald-50/70 dark:bg-emerald-950/30',
+      borderClass: 'border-emerald-200/70 dark:border-emerald-850/60',
+    },
+    iOwe: {
+      labelAr: 'عليّ للناس',
+      labelEn: 'Owed by Me',
+      amount: netWorthSummary.iOwe,
+      colorClass: 'text-red-600 dark:text-red-400',
+      bgClass: 'bg-red-50/70 dark:bg-red-950/30',
+      borderClass: 'border-red-200/70 dark:border-red-850/60',
+    },
+  };
+
+  const renderSummaryCards = () => {
+    const visibleCardIds = activeSummarySettings.order.filter(
+      (id) => activeSummarySettings.visibility[id] !== false
+    );
+    if (visibleCardIds.length === 0) return null;
+
+    const sizeConfig = {
+      small: {
+        pad: 'px-2 py-1.5',
+        label: 'text-[10px]',
+        amount: 'text-xs font-bold',
+      },
+      medium: {
+        pad: 'px-2.5 py-2',
+        label: 'text-[11px]',
+        amount: 'text-sm font-bold',
+      },
+      large: {
+        pad: 'px-3.5 py-2.5',
+        label: 'text-xs font-medium',
+        amount: 'text-base font-extrabold',
+      },
+    }[activeSummarySettings.size];
+
+    if (activeSummarySettings.layout === 'compact') {
+      return (
+        <div
+          className={`flex items-center gap-1.5 flex-wrap ${
+            activeSummarySettings.position === 'left'
+              ? 'justify-start'
+              : activeSummarySettings.position === 'right'
+              ? 'justify-end'
+              : 'justify-between'
+          }`}
+        >
+          {visibleCardIds.map((id) => {
+            const meta = summaryCardsMeta[id];
+            return (
+              <div
+                key={id}
+                className={`rounded-xl border ${meta.borderClass} ${meta.bgClass} ${sizeConfig.pad} flex items-center justify-between gap-2 flex-1 min-w-[95px]`}
+              >
+                <span className={`${sizeConfig.label} font-medium text-slate-500 dark:text-slate-400 truncate`}>
+                  {meta.labelAr}
+                </span>
+                <span
+                  dir="ltr"
+                  className={`${sizeConfig.amount} ${meta.colorClass} font-mono-num truncate text-right`}
+                >
+                  {formatDisplayMoney(meta.amount, defaultCurrency, hideAmounts)}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      );
+    }
+
+    if (activeSummarySettings.layout === 'card') {
+      return (
+        <div
+          className={`grid gap-2.5 ${
+            visibleCardIds.length <= 1
+              ? 'grid-cols-1'
+              : visibleCardIds.length === 2
+              ? 'grid-cols-2'
+              : 'grid-cols-1 sm:grid-cols-3'
+          }`}
+        >
+          {visibleCardIds.map((id) => {
+            const meta = summaryCardsMeta[id];
+            return (
+              <div
+                key={id}
+                className={`rounded-2xl border ${meta.borderClass} ${meta.bgClass} ${sizeConfig.pad} shadow-xs space-y-1`}
+              >
+                <p className={`${sizeConfig.label} font-medium text-slate-500 dark:text-slate-400 truncate`}>
+                  {meta.labelAr}
+                </p>
+                <p
+                  dir="ltr"
+                  className={`${sizeConfig.amount} ${meta.colorClass} font-mono-num truncate text-right`}
+                >
+                  {formatDisplayMoney(meta.amount, defaultCurrency, hideAmounts)}
+                </p>
+              </div>
+            );
+          })}
+        </div>
+      );
+    }
+
+    return (
+      <div
+        className={`grid gap-2 ${
+          visibleCardIds.length <= 1
+            ? 'grid-cols-1'
+            : visibleCardIds.length === 2
+            ? 'grid-cols-2'
+            : 'grid-cols-3'
+        }`}
+      >
+        {visibleCardIds.map((id) => {
+          const meta = summaryCardsMeta[id];
+          return (
+            <div
+              key={id}
+              className={`rounded-2xl border ${meta.borderClass} ${meta.bgClass} ${sizeConfig.pad} space-y-0.5 min-w-0`}
+            >
+              <p className={`${sizeConfig.label} font-medium text-slate-500 dark:text-slate-400 truncate`}>
+                {meta.labelAr}
+              </p>
+              <p
+                dir="ltr"
+                className={`${sizeConfig.amount} ${meta.colorClass} font-mono-num truncate text-right`}
+              >
+                {formatDisplayMoney(meta.amount, defaultCurrency, hideAmounts)}
+              </p>
+            </div>
+          );
+        })}
+      </div>
+    );
+  };
+
+  return (
+    <div className={scaleCfg.stackGapClass}>
+      {/* Search and privacy header */}
+      <div className="flex items-center justify-between gap-3 flex-wrap">
+        <div className="min-w-0">
+          <h1 className={`${scaleCfg.heroTitleClass} font-bold text-slate-900 dark:text-white truncate`}>
+            Wallets & Balances
+          </h1>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+            Track InstaPay, Vodafone Cash, Cash and custom accounts
+          </p>
+        </div>
+
+        {showPrivacyToggle && (
+          <button
+            type="button"
+            data-no-swipe="true"
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleHideAmounts?.();
+            }}
+            title={hideAmounts ? 'Show wallet balances' : 'Hide wallet balances'}
+            aria-label={hideAmounts ? 'Show wallet balances' : 'Hide wallet balances'}
+            aria-pressed={hideAmounts}
+            className={`h-10 px-3.5 rounded-2xl border-2 text-xs font-bold flex items-center gap-1.5 shrink-0 cursor-pointer touch-manipulation select-none transition-all active:scale-95 ${
+              hideAmounts
+                ? `${theme.accentBg} border-transparent text-white shadow-sm`
+                : 'bg-slate-50 dark:bg-slate-800/90 border-slate-200/90 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+          >
+            {hideAmounts ? (
+              <EyeOff className="w-4 h-4 shrink-0" />
+            ) : (
+              <Eye className="w-4 h-4 shrink-0" />
+            )}
+            <span>{hideAmounts ? 'Show' : 'Hide'}</span>
+          </button>
+        )}
+      </div>
+
       {/* Net Worth card ("صافي حسابي") */}
       <div
         dir="rtl"
@@ -414,54 +661,38 @@ export function WalletsView({
                   )}`}
             </p>
           </div>
-          <span
-            className={`px-2.5 py-1 rounded-xl text-[11px] font-bold shrink-0 ${
-              netWorthSummary.netWorth >= 0
-                ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200/70 dark:border-emerald-800/70'
-                : 'bg-red-50 dark:bg-red-950/50 text-red-700 dark:text-red-300 border border-red-200/70 dark:border-red-800/70'
-            }`}
-          >
-            {netWorthSummary.netWorth >= 0 ? 'موجب' : 'سالب'}
-          </span>
-        </div>
-
-        <div className="grid grid-cols-3 gap-2 pt-2.5 border-t border-slate-100 dark:border-slate-800">
-          <div className="rounded-2xl bg-slate-50/90 dark:bg-slate-800/60 px-2.5 py-2 space-y-0.5 min-w-0">
-            <p className="text-[10.5px] font-medium text-slate-500 dark:text-slate-400 truncate">
-              مجموع المحافظ
-            </p>
-            <p
-              dir="ltr"
-              className="text-xs font-bold text-slate-900 dark:text-white font-mono-num truncate text-right"
+          <div className="flex items-center gap-1.5 shrink-0">
+            <span
+              className={`px-2.5 py-1 rounded-xl text-[11px] font-bold shrink-0 ${
+                netWorthSummary.netWorth >= 0
+                  ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200/70 dark:border-emerald-800/70'
+                  : 'bg-red-50 dark:bg-red-950/50 text-red-700 dark:text-red-300 border border-red-200/70 dark:border-red-800/70'
+              }`}
             >
-              {formatDisplayMoney(netWorthSummary.walletsTotal, defaultCurrency, hideAmounts)}
-            </p>
-          </div>
-
-          <div className="rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/30 px-2.5 py-2 space-y-0.5 min-w-0">
-            <p className="text-[10.5px] font-medium text-emerald-700 dark:text-emerald-300 truncate">
-              لي عند الناس
-            </p>
-            <p
-              dir="ltr"
-              className="text-xs font-bold text-emerald-700 dark:text-emerald-400 font-mono-num truncate text-right"
+              {netWorthSummary.netWorth >= 0 ? 'موجب' : 'سالب'}
+            </span>
+            <button
+              type="button"
+              data-no-swipe="true"
+              onClick={(e) => {
+                e.stopPropagation();
+                setSummaryControlsOpen(true);
+              }}
+              title="تخصيص بطاقات المجموع"
+              aria-label="تخصيص بطاقات المجموع"
+              className="p-1.5 rounded-xl border border-slate-200/80 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-750 cursor-pointer transition-all active:scale-95"
             >
-              {formatDisplayMoney(netWorthSummary.owedToMe, defaultCurrency, hideAmounts)}
-            </p>
-          </div>
-
-          <div className="rounded-2xl bg-red-50/70 dark:bg-red-950/30 px-2.5 py-2 space-y-0.5 min-w-0">
-            <p className="text-[10.5px] font-medium text-red-700 dark:text-red-300 truncate">
-              عليّ للناس
-            </p>
-            <p
-              dir="ltr"
-              className="text-xs font-bold text-red-600 dark:text-red-400 font-mono-num truncate text-right"
-            >
-              {formatDisplayMoney(netWorthSummary.iOwe, defaultCurrency, hideAmounts)}
-            </p>
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+            </button>
           </div>
         </div>
+
+        {/* Dynamic summary cards (top/left/right positions) */}
+        {activeSummarySettings.position !== 'bottom' && (
+          <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800">
+            {renderSummaryCards()}
+          </div>
+        )}
       </div>
 
       {/* Wallet cards */}
@@ -781,6 +1012,232 @@ export function WalletsView({
           </div>
         )}
       </div>
+
+      {/* Bottom Summary Cards (when position is 'bottom') */}
+      {activeSummarySettings.position === 'bottom' && (
+        <div
+          dir="rtl"
+          className={`${panelSurface} border border-slate-200/80 dark:border-slate-800 rounded-3xl ${scaleCfg.panelPadClass} shadow-[0_6px_28px_-8px_rgba(15,23,42,0.07)] space-y-2.5 text-right`}
+        >
+          <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-100 dark:border-slate-800">
+            <span className="text-xs font-bold text-slate-700 dark:text-slate-300">
+              ملخص الحسابات (إجمالي / لي / عليّ)
+            </span>
+            <button
+              type="button"
+              data-no-swipe="true"
+              onClick={(e) => {
+                e.stopPropagation();
+                setSummaryControlsOpen(true);
+              }}
+              title="تخصيص بطاقات المجموع"
+              className="p-1 rounded-lg text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          {renderSummaryCards()}
+        </div>
+      )}
+
+      {/* Summary Cards Customization Modal */}
+      {summaryControlsOpen &&
+        createPortal(
+          <div
+            dir="rtl"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setSummaryControlsOpen(false);
+            }}
+            className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto text-right"
+            role="dialog"
+            aria-modal="true"
+          >
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl w-full max-w-md p-6 space-y-5 shadow-2xl">
+              <div className="flex items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-3">
+                <div className="flex items-center gap-2">
+                  <SlidersHorizontal className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                    التحكم في بطاقات المجموع
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSummaryControlsOpen(false)}
+                  className="w-8 h-8 rounded-full flex items-center justify-center text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* Size */}
+              <div className="space-y-2">
+                <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  الحجم (Size)
+                </label>
+                <div className="grid grid-cols-3 gap-2">
+                  {(['small', 'medium', 'large'] as WalletSummarySize[]).map((sz) => (
+                    <button
+                      key={sz}
+                      type="button"
+                      onClick={() => handleUpdateSummarySettings({ size: sz })}
+                      className={`h-9 px-3 rounded-xl text-xs font-semibold border transition-all cursor-pointer ${
+                        activeSummarySettings.size === sz
+                          ? `${theme.accentBg} text-white border-transparent shadow-xs`
+                          : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
+                      }`}
+                    >
+                      {sz === 'small' ? 'صغير' : sz === 'medium' ? 'متوسط' : 'كبير'}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Style / Layout */}
+              <div className="space-y-2">
+                <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  الشكل والتصميم (Style)
+                </label>
+                <div className="grid grid-cols-3 gap-2">
+                  {(
+                    [
+                      { id: 'compact', label: 'مدمج (صف)' },
+                      { id: 'card', label: 'بطاقات منفصلة' },
+                      { id: 'row', label: 'صف متساوي' },
+                    ] as { id: WalletSummaryLayout; label: string }[]
+                  ).map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => handleUpdateSummarySettings({ layout: item.id })}
+                      className={`h-9 px-2 rounded-xl text-xs font-semibold border transition-all cursor-pointer truncate ${
+                        activeSummarySettings.layout === item.id
+                          ? `${theme.accentBg} text-white border-transparent shadow-xs`
+                          : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Position */}
+              <div className="space-y-2">
+                <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  الموضع في الصفحة (Position)
+                </label>
+                <div className="grid grid-cols-4 gap-2">
+                  {(
+                    [
+                      { id: 'top', label: 'أعلى' },
+                      { id: 'bottom', label: 'أسفل' },
+                      { id: 'right', label: 'يمين' },
+                      { id: 'left', label: 'يسار' },
+                    ] as { id: WalletSummaryPosition; label: string }[]
+                  ).map((pos) => (
+                    <button
+                      key={pos.id}
+                      type="button"
+                      onClick={() => handleUpdateSummarySettings({ position: pos.id })}
+                      className={`h-9 px-2 rounded-xl text-xs font-semibold border transition-all cursor-pointer ${
+                        activeSummarySettings.position === pos.id
+                          ? `${theme.accentBg} text-white border-transparent shadow-xs`
+                          : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
+                      }`}
+                    >
+                      {pos.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Show / Hide individual cards */}
+              <div className="space-y-2">
+                <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  إظهار / إخفاء كل بطاقة
+                </label>
+                <div className="space-y-1.5">
+                  {(['total', 'owedToMe', 'iOwe'] as WalletSummaryCardId[]).map((id) => {
+                    const isVisible = activeSummarySettings.visibility[id] !== false;
+                    const meta = summaryCardsMeta[id];
+                    return (
+                      <div
+                        key={id}
+                        className="flex items-center justify-between p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200/70 dark:border-slate-700/70"
+                      >
+                        <span className="text-xs font-medium text-slate-800 dark:text-slate-200">
+                          {meta.labelAr}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleToggleCardVisibility(id)}
+                          className={`h-7 px-2.5 rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors ${
+                            isVisible
+                              ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300'
+                              : 'bg-slate-200 dark:bg-slate-700 text-slate-500'
+                          }`}
+                        >
+                          {isVisible ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                          <span>{isVisible ? 'ظاهر' : 'مخفي'}</span>
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Reorder cards */}
+              <div className="space-y-2">
+                <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  ترتيب البطاقات (Reorder)
+                </label>
+                <div className="space-y-1.5">
+                  {activeSummarySettings.order.map((id, idx) => {
+                    const meta = summaryCardsMeta[id];
+                    return (
+                      <div
+                        key={id}
+                        className="flex items-center justify-between p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200/70 dark:border-slate-700/70"
+                      >
+                        <span className="text-xs font-medium text-slate-800 dark:text-slate-200">
+                          {idx + 1}. {meta.labelAr}
+                        </span>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            disabled={idx === 0}
+                            onClick={() => handleMoveCard(id, 'up')}
+                            className="w-7 h-7 rounded-lg border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-600 dark:text-slate-300 disabled:opacity-30 cursor-pointer"
+                          >
+                            <ArrowUp className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={idx === activeSummarySettings.order.length - 1}
+                            onClick={() => handleMoveCard(id, 'down')}
+                            className="w-7 h-7 rounded-lg border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-600 dark:text-slate-300 disabled:opacity-30 cursor-pointer"
+                          >
+                            <ArrowDown className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setSummaryControlsOpen(false)}
+                className={`w-full h-11 rounded-2xl ${theme.accentBg} text-white font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer shadow-sm`}
+              >
+                <Check className="w-4 h-4" />
+                <span>تم وحفظ الإعدادات</span>
+              </button>
+            </div>
+          </div>,
+          document.body
+        )}
 
       {/* Delete Wallet Transaction Confirmation Modal */}
       {deletingTx &&

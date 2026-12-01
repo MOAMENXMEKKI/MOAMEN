@@ -22,6 +22,7 @@ import {
   formatDueCountdown,
   getCollectionUrgency,
   getRemainingAmount,
+  hasDueDate,
   roundMoney,
 } from '../types/debt';
 import { AppIcon } from './AppIcon';
@@ -156,32 +157,32 @@ export function PeoplePageView({
 
   return (
     <div className={scaleCfg.stackGapClass}>
-      {/* Hero Total Remaining (matches screenshot top balance) */}
+      {/* Hero Total Amount (Item 6: المبلغ الكلي at very top) */}
       <div className="space-y-1">
         <p
           className={`${scaleCfg.heroAmountClass} font-extrabold font-mono-num tracking-tight leading-none ${
             wallpaperIsDark ? 'text-white drop-shadow-xs' : 'text-slate-900 dark:text-white'
           }`}
         >
-          {formatDisplayMoney(summary.remaining, summary.displayCurrency, hideAmounts)}
+          {formatDisplayMoney(summary.total, summary.displayCurrency, hideAmounts)}
         </p>
         <p
           className={`text-sm ${
             wallpaperIsDark ? 'text-white/80' : 'text-slate-500 dark:text-slate-400'
           }`}
         >
-          {direction === 'receivable' ? t.totalRemaining : t.totalIOweRemaining}
+          {direction === 'receivable' ? t.totalOwed : t.totalIOwe}
         </p>
       </div>
 
-      {/* Two Summary Cards Side-by-Side (matches screenshot) */}
+      {/* Two Summary Cards Side-by-Side: Remaining & Paid directly below it */}
       <div className="grid grid-cols-2 gap-3.5">
         <div className={`${cardSurface} border border-slate-200/70 dark:border-slate-800 rounded-2xl ${scaleCfg.summaryCardPadClass} shadow-[0_4px_20px_-6px_rgba(15,23,42,0.06)]`}>
           <p className={`${scaleCfg.summaryAmountClass} font-bold text-slate-900 dark:text-white font-mono-num`}>
-            {formatDisplayMoney(summary.total, summary.displayCurrency, hideAmounts)}
+            {formatDisplayMoney(summary.remaining, summary.displayCurrency, hideAmounts)}
           </p>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            {direction === 'receivable' ? t.totalOwed : t.totalIOwe}
+            {direction === 'receivable' ? t.totalRemaining : t.totalIOweRemaining}
           </p>
         </div>
 
@@ -415,7 +416,11 @@ export function PeoplePageView({
                               : 'text-slate-400 dark:text-slate-500'
                           }`}
                         >
-                          {t.due}: {formatArabicDate(debt.dueDate, lang)} · {formatDueCountdown(debt, lang)}
+                          {hasDueDate(debt.dueDate)
+                            ? `${t.due}: ${formatArabicDate(debt.dueDate, lang)} · ${formatDueCountdown(debt, lang)}`
+                            : isAr
+                            ? 'بدون تاريخ استحقاق'
+                            : 'No due date'}
                         </p>
                       </div>
                     </button>
