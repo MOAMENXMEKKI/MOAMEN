@@ -248,15 +248,10 @@ export function SettingsModal({
 }: SettingsModalProps) {
   const isAr = lang === 'ar';
   const t = STRINGS[lang];
-  const [draftProfile, setDraftProfile] = useState<UserProfile>(profile);
-  const [isDirty, setIsDirty] = useState(false);
-  const [savingSettings, setSavingSettings] = useState(false);
-  const [showUnsavedPrompt, setShowUnsavedPrompt] = useState(false);
-  const [pendingCloseAction, setPendingCloseAction] = useState<(() => void) | null>(null);
+  const draftProfile = profile;
 
   const [nameInput, setNameInput] = useState(profile.displayName);
   const [statusLabelInput, setStatusLabelInput] = useState(profile.statusLabel);
-  const [savingName, setSavingName] = useState(false);
   const [savedToast, setSavedToast] = useState<string | null>(null);
   const [restoreMsg, setRestoreMsg] = useState<string | null>(null);
 
@@ -293,69 +288,24 @@ export function SettingsModal({
   const scrollBodyRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    setDraftProfile(profile);
     setNameInput(profile.displayName);
     setStatusLabelInput(profile.statusLabel);
-    setIsDirty(false);
-  }, [profile]);
+  }, [profile.displayName, profile.statusLabel]);
 
   function handleAttemptCloseModal() {
-    if (isDirty) {
-      setPendingCloseAction(() => onClose);
-      setShowUnsavedPrompt(true);
-    } else {
-      onClose();
-    }
+    onClose();
   }
 
   function handleAttemptBackFromFolder() {
-    if (isDirty) {
-      setPendingCloseAction(() => () => {
-        setOpenFolder(null);
-        scrollBodyRef.current?.scrollTo({ top: 0 });
-      });
-      setShowUnsavedPrompt(true);
-    } else {
-      setOpenFolder(null);
-      scrollBodyRef.current?.scrollTo({ top: 0 });
-    }
+    setOpenFolder(null);
+    scrollBodyRef.current?.scrollTo({ top: 0 });
   }
 
-  function queueProfileUpdate(patch: Partial<UserProfile>) {
-    setDraftProfile((prev) => {
-      const next = { ...prev, ...patch };
-      if (patch.navIcons) next.navIcons = { ...(prev.navIcons || {}), ...patch.navIcons };
-      if (patch.sectionIconStyles) next.sectionIconStyles = { ...(prev.sectionIconStyles || {}), ...patch.sectionIconStyles };
-      if (patch.pageSettings) next.pageSettings = { ...(prev.pageSettings || {}), ...patch.pageSettings };
-      if (patch.notificationSettings) next.notificationSettings = sanitizeNotificationSettings({ ...sanitizeNotificationSettings(prev.notificationSettings), ...patch.notificationSettings });
-      if (patch.walletIcons) next.walletIcons = sanitizeWalletIcons({ ...sanitizeWalletIcons(prev.walletIcons), ...patch.walletIcons });
-      if (patch.walletSummarySettings) next.walletSummarySettings = patch.walletSummarySettings;
-      if (patch.uiScaleSettings) next.uiScaleSettings = sanitizeUiScaleSettings(patch.uiScaleSettings);
-      return next;
-    });
-    setIsDirty(true);
+  function onUpdateProfile(patch: Partial<UserProfile>) {
     if (patch.uiScaleSettings !== undefined) {
       applyUiScaleToDocument(patch.uiScaleSettings);
     }
-  }
-
-  const onUpdateProfile = queueProfileUpdate;
-
-  async function handleSaveSettings() {
-    setSavingSettings(true);
-    try {
-      const nextToSave: UserProfile = {
-        ...draftProfile,
-        displayName: nameInput.trim() || draftProfile.displayName || profile.displayName,
-        statusLabel: statusLabelInput.trim(),
-      };
-      setDraftProfile(nextToSave);
-      await onCommitProfile(nextToSave);
-      setIsDirty(false);
-      showToast(isAr ? 'تم حفظ التعديلات والنسخ بنجاح' : 'Settings saved & backed up');
-    } finally {
-      setSavingSettings(false);
-    }
+    return onCommitProfile(patch);
   }
 
   useEffect(() => {
@@ -429,7 +379,7 @@ export function SettingsModal({
     };
     window.addEventListener('moamen:back', onBack);
     return () => window.removeEventListener('moamen:back', onBack);
-  }, [isOpen, openFolder, isDirty]);
+  }, [isOpen, openFolder]);
 
   const { swipeHandlers, cardStyle } = useSwipeBack(isOpen, () => {
     if (openFolder !== null) {
@@ -728,19 +678,6 @@ export function SettingsModal({
     },
   ];
   const activeFolderMeta = openFolder ? folders.find((f) => f.id === openFolder) || null : null;
-
-  async function handleSaveProfileText() {
-    setSavingName(true);
-    try {
-      await onUpdateProfile({
-        displayName: nameInput.trim() || profile.displayName,
-        statusLabel: statusLabelInput.trim(),
-      });
-      showToast(isAr ? 'تم حفظ الاسم والحالة' : 'Profile updated');
-    } finally {
-      setSavingName(false);
-    }
-  }
 
   async function handlePhotoUpload(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
@@ -1542,7 +1479,15 @@ export function SettingsModal({
                   onChange={(e) => {
                     const val = e.target.value;
                     setNameInput(val);
-                    queueProfileUpdate({ displayName: val });
+                    const trimmed = val.trim();
+                    if (trimmed) {
+                      void onUpdateProfile({ displayName: trimmed });
+                    }
+                  }}
+                  onBlur={() => {
+                    if (!nameInput.trim()) {
+                      setNameInput(profile.displayName);
+                    }
                   }}
                   className="w-full h-10 px-3 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl"
                 />
@@ -1558,7 +1503,7 @@ export function SettingsModal({
                   onChange={(e) => {
                     const val = e.target.value;
                     setStatusLabelInput(val);
-                    queueProfileUpdate({ statusLabel: val });
+                    void onUpdateProfile({ statusLabel: val.trim() });
                   }}
                   placeholder={isAr ? 'مثال: نشط الآن' : 'e.g. Active'}
                   className="w-full h-10 px-3 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl"
@@ -1737,14 +1682,6 @@ export function SettingsModal({
               </div>
             </div>
 
-            <button
-              type="button"
-              disabled={savingName}
-              onClick={handleSaveProfileText}
-              className={`w-full h-10 text-xs font-semibold text-white ${theme.accentBg} ${theme.accentBgHover} rounded-xl cursor-pointer`}
-            >
-              {savingName ? (isAr ? 'جاري الحفظ...' : 'Saving...') : isAr ? 'حفظ الاسم والحالة' : 'Save Name & Status'}
-            </button>
           </section>
           )}
 
@@ -3229,115 +3166,7 @@ export function SettingsModal({
           </div>
           )}
         </div>
-
-        {/* Fixed Bottom Save Button on EVERY settings page / folder */}
-        <div className="p-3 bg-white/95 dark:bg-slate-900/95 border-t border-slate-200/80 dark:border-slate-800 flex items-center justify-between gap-3 shrink-0">
-          <div className="flex items-center gap-1.5 min-w-0">
-            {isDirty ? (
-              <span className="flex items-center gap-1.5 text-[11px] font-bold text-amber-600 dark:text-amber-400">
-                <span className="w-2 h-2 rounded-full bg-amber-500 animate-pulse shrink-0" />
-                <span className="truncate">{isAr ? 'تغييرات غير محفوظة' : 'Unsaved changes'}</span>
-              </span>
-            ) : (
-              <span className="flex items-center gap-1.5 text-[11px] font-medium text-slate-400 dark:text-slate-500">
-                <Check className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                <span className="truncate">{isAr ? 'كل التغييرات محفوظة' : 'All saved'}</span>
-              </span>
-            )}
-          </div>
-
-          <button
-            type="button"
-            disabled={savingSettings}
-            onClick={() => void handleSaveSettings()}
-            className={`min-h-[44px] px-6 text-xs font-bold text-white ${theme.accentBg} ${theme.accentBgHover} disabled:opacity-50 rounded-xl cursor-pointer flex items-center justify-center gap-2 shadow-sm transition-all active:scale-95`}
-          >
-            <Check className="w-4 h-4" />
-            <span>{savingSettings ? (isAr ? 'جاري الحفظ...' : 'Saving...') : (isAr ? 'حفظ' : 'Save')}</span>
-          </button>
-        </div>
       </div>
-
-      {/* Unsaved Changes Confirmation Modal */}
-      {showUnsavedPrompt && (
-        <div
-          className="fixed inset-0 z-60 bg-black/55 backdrop-blur-xs flex items-center justify-center p-4"
-          role="alertdialog"
-          aria-modal="true"
-          aria-labelledby="unsaved-settings-prompt-title"
-          onClick={(e) => e.stopPropagation()}
-        >
-          <div
-            dir={isAr ? 'rtl' : 'ltr'}
-            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 max-w-sm w-full space-y-4 shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="space-y-1.5">
-              <h3
-                id="unsaved-settings-prompt-title"
-                className="text-sm font-bold text-slate-900 dark:text-white"
-              >
-                {isAr ? 'تغييرات غير محفوظة' : 'Unsaved Changes'}
-              </h3>
-              <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                {isAr
-                  ? 'لديك تغييرات في الإعدادات لم يتم حفظها. هل ترغب في حفظ التغييرات أم تجاهلها؟'
-                  : 'You have unsaved changes in settings. Do you want to save or discard?'}
-              </p>
-            </div>
-
-            <div className="flex flex-col gap-2 pt-1">
-              {/* 1. Primary choice: Save changes and leave */}
-              <button
-                type="button"
-                disabled={savingSettings}
-                onClick={async () => {
-                  await handleSaveSettings();
-                  const action = pendingCloseAction;
-                  setPendingCloseAction(null);
-                  setShowUnsavedPrompt(false);
-                  if (action) action();
-                }}
-                className={`w-full min-h-[44px] rounded-xl text-xs font-bold text-white ${theme.accentBg} ${theme.accentBgHover} cursor-pointer flex items-center justify-center gap-1.5 shadow-sm`}
-              >
-                <Check className="w-4 h-4" />
-                <span>{isAr ? 'حفظ ومغادرة' : 'Save changes and leave'}</span>
-              </button>
-
-              {/* 2. Discard and leave */}
-              <button
-                type="button"
-                onClick={() => {
-                  setDraftProfile(profile);
-                  setNameInput(profile.displayName);
-                  setStatusLabelInput(profile.statusLabel);
-                  applyUiScaleToDocument(profile.uiScaleSettings);
-                  setIsDirty(false);
-                  const action = pendingCloseAction;
-                  setPendingCloseAction(null);
-                  setShowUnsavedPrompt(false);
-                  if (action) action();
-                }}
-                className="w-full min-h-[44px] rounded-xl text-xs font-semibold text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/40 hover:bg-red-100 dark:hover:bg-red-900/40 cursor-pointer flex items-center justify-center"
-              >
-                {isAr ? 'تجاهل التغييرات' : 'Discard changes'}
-              </button>
-
-              {/* 3. Cancel (stay on page) */}
-              <button
-                type="button"
-                onClick={() => {
-                  setShowUnsavedPrompt(false);
-                  setPendingCloseAction(null);
-                }}
-                className="w-full min-h-[40px] rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 cursor-pointer flex items-center justify-center"
-              >
-                {isAr ? 'إلغاء' : 'Cancel'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

@@ -209,43 +209,21 @@ export function WalletsView({
   const [partialRevertBalances, setPartialRevertBalances] = useState(false);
   const [summaryControlsOpen, setSummaryControlsOpen] = useState(false);
   const activeSummarySettings = sanitizeWalletSummarySettings(summarySettings);
-  const [draftSummarySettings, setDraftSummarySettings] = useState<WalletSummarySettings>(activeSummarySettings);
-  const [showSummaryUnsavedPrompt, setShowSummaryUnsavedPrompt] = useState(false);
-
-  const isSummaryDirty =
-    JSON.stringify(draftSummarySettings) !== JSON.stringify(activeSummarySettings);
 
   const openSummaryControls = () => {
-    setDraftSummarySettings(sanitizeWalletSummarySettings(summarySettings));
-    setShowSummaryUnsavedPrompt(false);
     setSummaryControlsOpen(true);
   };
 
-  const attemptCloseSummaryControls = () => {
-    if (isSummaryDirty) {
-      setShowSummaryUnsavedPrompt(true);
-    } else {
-      setSummaryControlsOpen(false);
-    }
-  };
-
-  const saveSummaryControls = () => {
-    onUpdateSummarySettings?.(sanitizeWalletSummarySettings(draftSummarySettings));
-    setShowSummaryUnsavedPrompt(false);
-    setSummaryControlsOpen(false);
-  };
-
   const handleUpdateSummarySettings = (patch: Partial<WalletSummarySettings>) => {
-    setDraftSummarySettings((prev) =>
-      sanitizeWalletSummarySettings({
-        ...prev,
-        ...patch,
-      })
-    );
+    const next = sanitizeWalletSummarySettings({
+      ...activeSummarySettings,
+      ...patch,
+    });
+    onUpdateSummarySettings?.(next);
   };
 
   const handleMoveCard = (id: WalletSummaryCardId, dir: 'up' | 'down') => {
-    const order = [...draftSummarySettings.order];
+    const order = [...activeSummarySettings.order];
     const index = order.indexOf(id);
     if (index === -1) return;
     const targetIndex = dir === 'up' ? index - 1 : index + 1;
@@ -259,8 +237,8 @@ export function WalletsView({
   const handleToggleCardVisibility = (id: WalletSummaryCardId) => {
     handleUpdateSummarySettings({
       visibility: {
-        ...draftSummarySettings.visibility,
-        [id]: !draftSummarySettings.visibility[id],
+        ...activeSummarySettings.visibility,
+        [id]: !activeSummarySettings.visibility[id],
       },
     });
   };
@@ -1025,7 +1003,7 @@ export function WalletsView({
           <div
             dir="rtl"
             onClick={(e) => {
-              if (e.target === e.currentTarget) attemptCloseSummaryControls();
+              if (e.target === e.currentTarget) setSummaryControlsOpen(false);
             }}
             className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4 text-right"
             role="dialog"
@@ -1041,7 +1019,7 @@ export function WalletsView({
                 </div>
                 <button
                   type="button"
-                  onClick={attemptCloseSummaryControls}
+                  onClick={() => setSummaryControlsOpen(false)}
                   className="w-8 h-8 rounded-full flex items-center justify-center text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                 >
                   <X className="w-4 h-4" />
@@ -1061,7 +1039,7 @@ export function WalletsView({
                         type="button"
                         onClick={() => handleUpdateSummarySettings({ size: sz })}
                         className={`h-9 px-3 rounded-xl text-xs font-semibold border transition-all cursor-pointer ${
-                          draftSummarySettings.size === sz
+                          activeSummarySettings.size === sz
                             ? `${theme.accentBg} text-white border-transparent shadow-xs`
                             : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
                         }`}
@@ -1090,7 +1068,7 @@ export function WalletsView({
                         type="button"
                         onClick={() => handleUpdateSummarySettings({ layout: item.id })}
                         className={`h-9 px-2 rounded-xl text-xs font-semibold border transition-all cursor-pointer truncate ${
-                          draftSummarySettings.layout === item.id
+                          activeSummarySettings.layout === item.id
                             ? `${theme.accentBg} text-white border-transparent shadow-xs`
                             : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
                         }`}
@@ -1120,7 +1098,7 @@ export function WalletsView({
                         type="button"
                         onClick={() => handleUpdateSummarySettings({ position: pos.id })}
                         className={`h-9 px-2 rounded-xl text-xs font-semibold border transition-all cursor-pointer ${
-                          draftSummarySettings.position === pos.id
+                          activeSummarySettings.position === pos.id
                             ? `${theme.accentBg} text-white border-transparent shadow-xs`
                             : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
                         }`}
@@ -1138,7 +1116,7 @@ export function WalletsView({
                   </label>
                   <div className="space-y-1.5">
                     {(['total', 'owedToMe', 'iOwe'] as WalletSummaryCardId[]).map((id) => {
-                      const isVisible = draftSummarySettings.visibility[id] !== false;
+                      const isVisible = activeSummarySettings.visibility[id] !== false;
                       const meta = summaryCardsMeta[id];
                       return (
                         <div
@@ -1172,7 +1150,7 @@ export function WalletsView({
                     ترتيب البطاقات (Reorder)
                   </label>
                   <div className="space-y-1.5">
-                    {draftSummarySettings.order.map((id, idx) => {
+                    {activeSummarySettings.order.map((id, idx) => {
                       const meta = summaryCardsMeta[id];
                       return (
                         <div
@@ -1193,7 +1171,7 @@ export function WalletsView({
                             </button>
                             <button
                               type="button"
-                              disabled={idx === draftSummarySettings.order.length - 1}
+                              disabled={idx === activeSummarySettings.order.length - 1}
                               onClick={() => handleMoveCard(id, 'down')}
                               className="w-7 h-7 rounded-lg border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-600 dark:text-slate-300 disabled:opacity-30 cursor-pointer"
                             >
@@ -1206,84 +1184,7 @@ export function WalletsView({
                   </div>
                 </div>
               </div>
-
-              {/* Fixed Bottom Save Button */}
-              <div className="p-3 bg-white/95 dark:bg-slate-900/95 border-t border-slate-200/80 dark:border-slate-800 flex items-center justify-between gap-3 shrink-0">
-                <div className="flex items-center gap-1.5 min-w-0">
-                  {isSummaryDirty ? (
-                    <span className="flex items-center gap-1.5 text-[11px] font-bold text-amber-600 dark:text-amber-400">
-                      <span className="w-2 h-2 rounded-full bg-amber-500 animate-pulse shrink-0" />
-                      <span className="truncate">تغييرات غير محفوظة</span>
-                    </span>
-                  ) : (
-                    <span className="flex items-center gap-1.5 text-[11px] font-medium text-slate-400 dark:text-slate-500">
-                      <Check className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                      <span className="truncate">كل التغييرات محفوظة</span>
-                    </span>
-                  )}
-                </div>
-                <button
-                  type="button"
-                  onClick={saveSummaryControls}
-                  className={`min-h-[44px] px-6 rounded-xl ${theme.accentBg} ${theme.accentBgHover} text-white font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer shadow-sm transition-all active:scale-95`}
-                >
-                  <Check className="w-4 h-4" />
-                  <span>حفظ</span>
-                </button>
-              </div>
             </div>
-
-            {showSummaryUnsavedPrompt && (
-              <div
-                className="fixed inset-0 z-60 bg-black/55 backdrop-blur-xs flex items-center justify-center p-4"
-                role="alertdialog"
-                aria-modal="true"
-                onClick={(e) => e.stopPropagation()}
-              >
-                <div
-                  dir="rtl"
-                  className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 max-w-sm w-full space-y-4 shadow-2xl"
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  <div className="space-y-1.5">
-                    <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                      تغييرات غير محفوظة
-                    </h3>
-                    <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                      لديك تعديلات غير محفوظة على بطاقات المجموع. هل ترغب في حفظها أم تجاهلها؟
-                    </p>
-                  </div>
-                  <div className="flex flex-col gap-2 pt-1">
-                    <button
-                      type="button"
-                      onClick={saveSummaryControls}
-                      className={`w-full min-h-[44px] rounded-xl text-xs font-bold text-white ${theme.accentBg} ${theme.accentBgHover} cursor-pointer flex items-center justify-center gap-1.5 shadow-sm`}
-                    >
-                      <Check className="w-4 h-4" />
-                      <span>حفظ ومغادرة</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setDraftSummarySettings(activeSummarySettings);
-                        setShowSummaryUnsavedPrompt(false);
-                        setSummaryControlsOpen(false);
-                      }}
-                      className="w-full min-h-[44px] rounded-xl text-xs font-semibold text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/40 hover:bg-red-100 dark:hover:bg-red-900/40 cursor-pointer flex items-center justify-center"
-                    >
-                      تجاهل التغييرات
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setShowSummaryUnsavedPrompt(false)}
-                      className="w-full min-h-[40px] rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 cursor-pointer flex items-center justify-center"
-                    >
-                      إلغاء
-                    </button>
-                  </div>
-                </div>
-              </div>
-            )}
           </div>,
           document.body
         )}
