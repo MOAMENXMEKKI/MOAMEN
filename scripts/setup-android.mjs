@@ -1404,13 +1404,32 @@ ${aliasRowsJava}
             MainActivity.this.clearBatteryStatusNotificationIfExempt();
         }
 
+        private String sanitizeFileName(String rawName) {
+            if (rawName == null || rawName.trim().isEmpty()) {
+                return "hesabaty-backup.json";
+            }
+            String trimmed = rawName.trim();
+            StringBuilder sb = new StringBuilder(trimmed.length());
+            for (int i = 0; i < trimmed.length(); i++) {
+                char ch = trimmed.charAt(i);
+                if (ch == '\\\\' || ch == '/' || ch == ':' || ch == '*' || ch == '?' || ch == '"' || ch == '<' || ch == '>' || ch == '|') {
+                    sb.append('_');
+                } else {
+                    sb.append(ch);
+                }
+            }
+            String res = sb.toString();
+            return res.isEmpty() ? "hesabaty-backup.json" : res;
+        }
+
         @JavascriptInterface
         public String saveDocumentFile(String fileName, String content) {
             JSONObject out = new JSONObject();
             try {
-                String safeName = (fileName == null || fileName.trim().isEmpty())
-                    ? "hesabaty-backup.json"
-                    : fileName.replaceAll("[\\\\/:*?\"<>|]", "_");
+                String safeName = sanitizeFileName(fileName);
+                String mimeType = (safeName.endsWith(".csv") || safeName.endsWith(".CSV"))
+                    ? "text/csv"
+                    : "application/json";
                 byte[] bytes = (content != null ? content : "").getBytes(StandardCharsets.UTF_8);
 
                 File cacheFile = new File(getCacheDir(), safeName);
@@ -1424,7 +1443,7 @@ ${aliasRowsJava}
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     ContentValues values = new ContentValues();
                     values.put(MediaStore.MediaColumns.DISPLAY_NAME, safeName);
-                    values.put(MediaStore.MediaColumns.MIME_TYPE, "application/json");
+                    values.put(MediaStore.MediaColumns.MIME_TYPE, mimeType);
                     values.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOCUMENTS + "/Moamen");
                     values.put(MediaStore.MediaColumns.IS_PENDING, 1);
 

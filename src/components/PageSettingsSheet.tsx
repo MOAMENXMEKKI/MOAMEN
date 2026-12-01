@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, Image, RotateCcw, SlidersHorizontal, X } from 'lucide-react';
 import {
@@ -60,6 +60,11 @@ export function PageSettingsSheet({
   const [draft, setDraft] = useState<PageCustomSettings>(current);
   const [wallpaperCat, setWallpaperCat] = useState<WallpaperCategory>('all');
   const [showUnsavedPrompt, setShowUnsavedPrompt] = useState(false);
+
+  useEffect(() => {
+    setDraft(current);
+    setShowUnsavedPrompt(false);
+  }, [page, current]);
 
   const isDirty = JSON.stringify(draft) !== JSON.stringify(current);
 

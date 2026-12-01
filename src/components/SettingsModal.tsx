@@ -344,7 +344,13 @@ export function SettingsModal({
   async function handleSaveSettings() {
     setSavingSettings(true);
     try {
-      await onCommitProfile(draftProfile);
+      const nextToSave: UserProfile = {
+        ...draftProfile,
+        displayName: nameInput.trim() || draftProfile.displayName || profile.displayName,
+        statusLabel: statusLabelInput.trim(),
+      };
+      setDraftProfile(nextToSave);
+      await onCommitProfile(nextToSave);
       setIsDirty(false);
       showToast(isAr ? 'تم حفظ التعديلات والنسخ بنجاح' : 'Settings saved & backed up');
     } finally {
@@ -1533,7 +1539,11 @@ export function SettingsModal({
                   type="text"
                   maxLength={100}
                   value={nameInput}
-                  onChange={(e) => setNameInput(e.target.value)}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setNameInput(val);
+                    queueProfileUpdate({ displayName: val });
+                  }}
                   className="w-full h-10 px-3 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl"
                 />
               </div>
@@ -1545,7 +1555,11 @@ export function SettingsModal({
                   type="text"
                   maxLength={40}
                   value={statusLabelInput}
-                  onChange={(e) => setStatusLabelInput(e.target.value)}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setStatusLabelInput(val);
+                    queueProfileUpdate({ statusLabel: val });
+                  }}
                   placeholder={isAr ? 'مثال: نشط الآن' : 'e.g. Active'}
                   className="w-full h-10 px-3 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl"
                 />
@@ -3295,6 +3309,9 @@ export function SettingsModal({
                 type="button"
                 onClick={() => {
                   setDraftProfile(profile);
+                  setNameInput(profile.displayName);
+                  setStatusLabelInput(profile.statusLabel);
+                  applyUiScaleToDocument(profile.uiScaleSettings);
                   setIsDirty(false);
                   const action = pendingCloseAction;
                   setPendingCloseAction(null);
