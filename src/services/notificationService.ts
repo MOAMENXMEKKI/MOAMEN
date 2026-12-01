@@ -272,7 +272,10 @@ export function formatDueNotification(
 
   let timingAr = 'يستحق اليوم';
   let timingEn = 'Due today';
-  if (diff < 0) {
+  if (diff === null) {
+    timingAr = 'بدون تاريخ محدد';
+    timingEn = 'No due date';
+  } else if (diff < 0) {
     const d = Math.abs(diff);
     timingAr = d === 1 ? 'متأخر منذ يوم' : `متأخر ${d} أيام`;
     timingEn = d === 1 ? '1 day overdue' : `${d} days overdue`;
@@ -335,8 +338,8 @@ function parseNotifyTime(hhmm: string): { hour: number; minute: number } {
   return { hour: Number(m[1]), minute: Number(m[2]) };
 }
 
-function buildTriggerMillis(dueDateIso: string, daysBefore: number, notifyTime: string): number | null {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(dueDateIso)) return null;
+function buildTriggerMillis(dueDateIso: string | null | undefined, daysBefore: number, notifyTime: string): number | null {
+  if (!dueDateIso || !/^\d{4}-\d{2}-\d{2}$/.test(dueDateIso)) return null;
   const [y, mo, d] = dueDateIso.split('-').map(Number);
   const { hour, minute } = parseNotifyTime(notifyTime);
   const target = new Date(y, mo - 1, d - daysBefore, hour, minute, 0, 0);

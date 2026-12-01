@@ -1650,7 +1650,8 @@ export function sanitizeWalletSummarySettings(
     }
   }
 
-  const rawVis = input.visibility && typeof input.visibility === 'object' ? input.visibility : {};
+  const rawVis: Partial<WalletSummaryCardVisibility> =
+    input.visibility && typeof input.visibility === 'object' ? input.visibility : {};
   const visibility: WalletSummaryCardVisibility = {
     total: typeof rawVis.total === 'boolean' ? rawVis.total : true,
     owedToMe: typeof rawVis.owedToMe === 'boolean' ? rawVis.owedToMe : true,

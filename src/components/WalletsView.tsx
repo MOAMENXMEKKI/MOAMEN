@@ -2,14 +2,6 @@ import { FormEvent, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useSwipeBack } from '../hooks/useSwipeBack';
 import {
-  Check,
-  Eye,
-  EyeOff,
-  ListChecks,
-  Palette,
-  Plus,
-  RotateCcw,
-  SlidersHorizontal,
   ArrowDown,
   ArrowUp,
   Check,
@@ -210,6 +202,7 @@ export function WalletsView({
   // Clear History modal state (Full Clear + Partial Clear)
   const [clearModalTab, setClearModalTab] = useState<'all' | 'partial' | null>(null);
   const [clearBusy, setClearBusy] = useState(false);
+  const [deleteAllBusy, setDeleteAllBusy] = useState(false);
   const [partialTypeFilter, setPartialTypeFilter] = useState<'all' | WalletTxType>('all');
   const [partialWalletFilter, setPartialWalletFilter] = useState<'all' | WalletType>('all');
   const [selectedClearIds, setSelectedClearIds] = useState<string[]>([]);
@@ -399,46 +392,6 @@ export function WalletsView({
     }
   }
 
-  return (
-    <div dir="ltr" className={`${scaleCfg.stackGapClass} text-left`}>
-      {/* Total balance + dedicated independent inside-Wallets privacy button */}
-      <div className={`${panelSurface} border border-slate-200/80 dark:border-slate-800 rounded-3xl ${scaleCfg.panelPadClass} shadow-[0_6px_28px_-8px_rgba(15,23,42,0.07)] flex items-center justify-between gap-3`}>
-        <div className="flex items-center gap-4 min-w-0">
-          <WalletHeroIcon size={Math.round(avatarCfg.walletLogoPx * 1.22)} />
-          <div className="min-w-0">
-            <p className="text-sm text-slate-500 dark:text-slate-400">Total Balance</p>
-            <p className={`${scaleCfg.heroAmountClass} font-extrabold text-slate-900 dark:text-white font-mono-num tracking-tight truncate`}>
-              {formatDisplayMoney(totalAvailable, defaultCurrency, hideAmounts)}
-            </p>
-          </div>
-        </div>
-        {showPrivacyToggle && onToggleHideAmounts && (
-          <button
-            type="button"
-            data-no-swipe="true"
-            onClick={(e) => {
-              e.stopPropagation();
-              onToggleHideAmounts();
-            }}
-            title={hideAmounts ? 'Show wallet balances' : 'Hide wallet balances'}
-            aria-label={hideAmounts ? 'Show wallet balances' : 'Hide wallet balances'}
-            aria-pressed={hideAmounts}
-            className={`h-10 px-3.5 rounded-2xl border-2 text-xs font-bold flex items-center gap-1.5 shrink-0 cursor-pointer touch-manipulation select-none transition-all active:scale-95 ${
-              hideAmounts
-                ? `${theme.accentBg} border-transparent text-white shadow-sm`
-                : 'bg-slate-50 dark:bg-slate-800/90 border-slate-200/90 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
-            }`}
-          >
-            {hideAmounts ? (
-              <EyeOff className="w-4 h-4 shrink-0" />
-            ) : (
-              <Eye className="w-4 h-4 shrink-0" />
-            )}
-            <span>{hideAmounts ? 'Show' : 'Hide'}</span>
-          </button>
-        )}
-      </div>
-
   const summaryCardsMeta: Record<
     WalletSummaryCardId,
     { labelAr: string; labelEn: string; amount: number; colorClass: string; bgClass: string; borderClass: string }
@@ -599,7 +552,7 @@ export function WalletsView({
       {/* Search and privacy header */}
       <div className="flex items-center justify-between gap-3 flex-wrap">
         <div className="min-w-0">
-          <h1 className={`${scaleCfg.heroTitleClass} font-bold text-slate-900 dark:text-white truncate`}>
+          <h1 className={`${scaleCfg.panelTitleClass} font-bold text-slate-900 dark:text-white truncate`}>
             Wallets & Balances
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">

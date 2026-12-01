@@ -11,8 +11,10 @@ import {
   RefreshRateHz,
   SectionIconStyles,
   StatusFlashColor,
+  UiScaleSettings,
   WalletIconId,
   WalletIconsConfig,
+  WalletSummarySettings,
 } from '../data/customization';
 import { AppLanguage, ThemeId } from '../data/themes';
 import { WallpaperId } from '../data/wallpapers';
@@ -76,30 +78,16 @@ export const FIELD_LIMITS = {
   maxAmount: 1000000000,
 } as const;
 
-export interface WalletSummaryCardVisibility {
-  walletsTotal: boolean;
-  owedToMe: boolean;
-  iOwe: boolean;
-}
-
-export type WalletSummaryLayout = 'compact_row' | 'standard_card' | 'pills';
-export type WalletSummaryPosition = 'top' | 'bottom' | 'docked_start' | 'docked_end';
-export type WalletSummaryCardId = 'walletsTotal' | 'owedToMe' | 'iOwe';
-
-export interface WalletSummarySettings {
-  size: 'sm' | 'md' | 'lg';
-  layout: WalletSummaryLayout;
-  position: WalletSummaryPosition;
-  order: WalletSummaryCardId[];
-  visibleCards: WalletSummaryCardVisibility;
-}
-
-export type UiScalePreset = 'auto' | 'xs' | 'sm' | 'md' | 'lg' | 'xl';
-
-export interface UiScaleSettings {
-  preset: UiScalePreset;
-  percent: number; // 80 - 130
-}
+export type {
+  UiScalePreset,
+  UiScaleSettings,
+  WalletSummaryCardId,
+  WalletSummaryCardVisibility,
+  WalletSummaryLayout,
+  WalletSummaryPosition,
+  WalletSummarySettings,
+  WalletSummarySize,
+} from '../data/customization';
 
 export interface UserProfile {
   uid: string;
