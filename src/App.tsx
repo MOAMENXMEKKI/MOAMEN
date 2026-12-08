@@ -88,6 +88,10 @@ import {
   syncScheduledDueNotifications,
 } from './services/notificationService';
 import {
+  computeWalletBaseAmount,
+  getMinimumWalletBaseAmount,
+} from './services/walletBase';
+import {
   ChargeInput,
   ChargeRecord,
   compareDueDates,
@@ -95,6 +99,7 @@ import {
   DebtRecord,
   deriveDebtStatus,
   FIELD_LIMITS,
+  formatMoney,
   isBuiltinWalletType,
   PaymentInput,
   PaymentRecord,
@@ -1467,6 +1472,53 @@ export default function App() {
     scheduleAutoBackup();
   }
 
+  async function handleSetWalletBaseAmount(wallet: WalletRecord, rawBaseAmount: number) {
+    const liveWallet =
+      stateRef.current.wallets.find(
+        (w) => w.id === wallet.id || w.walletType === wallet.walletType
+      ) || wallet;
+
+    const newBaseAmount = roundMoney(Number(rawBaseAmount) || 0);
+    if (!Number.isFinite(newBaseAmount) || newBaseAmount < 0) {
+      throw new Error('Please enter a valid base amount.');
+    }
+
+    const transactions = stateRef.current.walletTxs;
+    const currentBaseAmount = computeWalletBaseAmount(liveWallet, transactions);
+    const nextBalance = roundMoney(
+      liveWallet.balance + (newBaseAmount - currentBaseAmount)
+    );
+
+    if (nextBalance < -0.005) {
+      const minBaseAmount = getMinimumWalletBaseAmount(liveWallet, transactions);
+      throw new Error(
+        `This base amount is too low for the entries already recorded. Minimum: ${formatMoney(
+          minBaseAmount,
+          liveWallet.currency
+        )}`
+      );
+    }
+    if (nextBalance > FIELD_LIMITS.maxAmount) {
+      throw new Error('Amount is too large.');
+    }
+
+    const safeBalance = Math.max(0, nextBalance);
+    if (safeBalance === liveWallet.balance) {
+      return;
+    }
+
+    commitState((prev) => ({
+      ...prev,
+      wallets: prev.wallets.map((w) =>
+        w.id === liveWallet.id || w.walletType === liveWallet.walletType
+          ? { ...w, balance: safeBalance, recentNote: 'Base amount updated' }
+          : w
+      ),
+    }));
+
+    scheduleAutoBackup();
+  }
+
   async function handleToggleWalletHidden(walletId: string, isHidden: boolean) {
     const target = stateRef.current.wallets.find((w) => w.id === walletId);
     if (!target) return;
@@ -2142,6 +2194,7 @@ export default function App() {
                       onToggleHideAmounts={handleToggleWalletHideAmounts}
                       onOpenPageSettings={() => setEditingPageSettings('wallets')}
                       onTransaction={handleWalletTransaction}
+                      onSetBaseAmount={handleSetWalletBaseAmount}
                       onDeleteTransaction={handleDeleteWalletTransaction}
                       onClearTransactions={handleClearWalletTransactions}
                       onToggleHidden={handleToggleWalletHidden}
