@@ -10,6 +10,7 @@ import {
   LayoutGrid,
   ListChecks,
   Palette,
+  Pencil,
   Plus,
   RotateCcw,
   SlidersHorizontal,
@@ -42,6 +43,7 @@ import { ThemeConfig } from '../data/themes';
 import {
   Currency,
   DebtRecord,
+  FIELD_LIMITS,
   formatDisplayMoney,
   formatMoney,
   isBuiltinWalletType,
@@ -51,6 +53,10 @@ import {
   WalletTxType,
   WalletType,
 } from '../types/debt';
+import {
+  computeWalletBalanceFromBase,
+  computeWalletBaseAmount,
+} from '../services/walletBase';
 import { computeNetWorthSummary } from '../services/debtService';
 import { AppIcon } from './AppIcon';
 import { MoneyActionIcon, WalletHeroIcon, WalletLogo } from './WalletLogos';
@@ -80,6 +86,7 @@ interface WalletsViewProps {
     amount: number,
     note: string
   ) => Promise<void>;
+  onSetBaseAmount?: (wallet: WalletRecord, baseAmount: number) => Promise<void>;
   onDeleteTransaction: (tx: WalletTransaction, adjustBalance: boolean) => Promise<void>;
   onClearTransactions: (
     txIds: string[],
@@ -150,6 +157,7 @@ export function WalletsView({
   onAddWallet,
   onDeleteCustomWallet,
   onTransaction,
+  onSetBaseAmount,
   onDeleteTransaction,
   onClearTransactions,
   onToggleHidden,
@@ -189,6 +197,10 @@ export function WalletsView({
   const [error, setError] = useState<string | null>(null);
   const [deletingTx, setDeletingTx] = useState<WalletTransaction | null>(null);
   const [deletingBusy, setDeletingBusy] = useState(false);
+  const [baseWalletId, setBaseWalletId] = useState<string | null>(null);
+  const [baseAmountInput, setBaseAmountInput] = useState('');
+  const [baseSubmitting, setBaseSubmitting] = useState(false);
+  const [baseError, setBaseError] = useState<string | null>(null);
   const [iconPickerType, setIconPickerType] = useState<WalletType | null>(null);
 
   // Add Application / Wallet modal state
@@ -246,10 +258,16 @@ export function WalletsView({
   const activeWallet = activeWalletId
     ? wallets.find((w) => w.id === activeWalletId) || null
     : null;
+  const baseWallet = baseWalletId
+    ? wallets.find((w) => w.id === baseWalletId) || null
+    : null;
 
   useEffect(() => {
     const onBack = (e: Event) => {
-      if (addAppModalOpen) {
+      if (baseWalletId) {
+        e.preventDefault();
+        if (!baseSubmitting) setBaseWalletId(null);
+      } else if (addAppModalOpen) {
         e.preventDefault();
         if (!newAppBusy) setAddAppModalOpen(false);
       } else if (clearModalTab) {
@@ -269,6 +287,8 @@ export function WalletsView({
     window.addEventListener('moamen:back', onBack);
     return () => window.removeEventListener('moamen:back', onBack);
   }, [
+    baseWalletId,
+    baseSubmitting,
     addAppModalOpen,
     newAppBusy,
     clearModalTab,
@@ -295,6 +315,9 @@ export function WalletsView({
   const walletModalSwipe = useSwipeBack(Boolean(activeWallet && !submitting), () => {
     if (!submitting) setActiveWalletId(null);
   });
+  const baseModalSwipe = useSwipeBack(Boolean(baseWallet && !baseSubmitting), () => {
+    if (!baseSubmitting) setBaseWalletId(null);
+  });
 
   const visibleWallets = wallets.filter((w) => !w.isHidden);
   const hiddenWallets = wallets.filter((w) => w.isHidden);
@@ -302,6 +325,14 @@ export function WalletsView({
   const totalAvailable = visibleWallets.reduce((acc, w) => roundMoney(acc + w.balance), 0);
   const netWorthSummary = computeNetWorthSummary(wallets, debts);
   const history = transactions.filter((tx) => visibleTypes.has(tx.walletType)).slice(0, 50);
+  const baseWalletCurrentBase = baseWallet
+    ? computeWalletBaseAmount(baseWallet, transactions)
+    : 0;
+  const baseTypedAmount = parseDecimalAmount(baseAmountInput);
+  const basePreviewBalance =
+    baseWallet && Number.isFinite(baseTypedAmount)
+      ? computeWalletBalanceFromBase(baseWallet, transactions, baseTypedAmount)
+      : null;
 
   const partialFilteredTxs = transactions.filter((tx) => {
     if (partialTypeFilter !== 'all' && tx.type !== partialTypeFilter) return false;
@@ -393,6 +424,44 @@ export function WalletsView({
       console.error(err);
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  function openBaseEditor(wallet: WalletRecord) {
+    if (!onSetBaseAmount) return;
+    setBaseWalletId(wallet.id);
+    setBaseError(null);
+    const currentBase = Math.max(0, computeWalletBaseAmount(wallet, transactions));
+    setBaseAmountInput(hideAmounts ? '' : String(currentBase));
+  }
+
+  async function handleBaseSubmit(e: FormEvent) {
+    e.preventDefault();
+    if (!baseWallet || !onSetBaseAmount) return;
+    const val = parseDecimalAmount(baseAmountInput);
+    if (!Number.isFinite(val) || val < 0) {
+      setBaseError('Please enter a valid base amount.');
+      return;
+    }
+    if (val > FIELD_LIMITS.maxAmount) {
+      setBaseError('Amount is too large.');
+      return;
+    }
+    setBaseSubmitting(true);
+    setBaseError(null);
+    try {
+      await onSetBaseAmount(baseWallet, val);
+      setBaseWalletId(null);
+      setBaseAmountInput('');
+    } catch (err) {
+      setBaseError(
+        err instanceof Error && err.message
+          ? err.message
+          : 'Could not save the base amount. Please try again.'
+      );
+      console.error(err);
+    } finally {
+      setBaseSubmitting(false);
     }
   }
 
@@ -724,6 +793,7 @@ export function WalletsView({
             {visibleWallets.map((wallet) => {
               const walletName = getWalletName(wallet.walletType, wallet.label);
               const walletIcon = getWalletIconId(wallet.walletType);
+              const walletBaseAmount = Math.max(0, computeWalletBaseAmount(wallet, transactions));
               return (
                 <div
                   key={wallet.id}
@@ -755,6 +825,24 @@ export function WalletsView({
                         <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                           Available balance
                         </p>
+                        {onSetBaseAmount && (
+                          <button
+                            type="button"
+                            data-no-swipe="true"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openBaseEditor(wallet);
+                            }}
+                            title={`Edit base amount for ${walletName}`}
+                            aria-label={`Edit base amount for ${walletName}`}
+                            className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer touch-manipulation transition-colors"
+                          >
+                            <Pencil className="w-3 h-3 shrink-0" />
+                            <span className="truncate font-mono-num">
+                              Base: {formatDisplayMoney(walletBaseAmount, wallet.currency, hideAmounts)}
+                            </span>
+                          </button>
+                        )}
                       </div>
                     </div>
                     <p className={`${scaleCfg.summaryAmountClass} font-extrabold text-slate-900 dark:text-white font-mono-num shrink-0`}>
@@ -1442,6 +1530,116 @@ export function WalletsView({
                     } disabled:opacity-60 rounded-2xl cursor-pointer transition-colors`}
                   >
                     {submitting ? 'Saving...' : mode === 'add' ? 'Add Money' : 'Withdraw Money'}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>,
+          document.body
+        )}
+
+      {/* Base amount editor */}
+      {baseWallet &&
+        onSetBaseAmount &&
+        createPortal(
+          <div
+            dir="ltr"
+            onClick={(e) => {
+              if (e.target === e.currentTarget && !baseSubmitting) setBaseWalletId(null);
+            }}
+            className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto text-left"
+            role="dialog"
+            aria-modal="true"
+          >
+            <div
+              {...baseModalSwipe.swipeHandlers}
+              style={baseModalSwipe.cardStyle}
+              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl w-full max-w-md max-h-[88vh] overflow-y-auto p-6 space-y-4 shadow-2xl"
+            >
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-3">
+                  <WalletLogo
+                    type={baseWallet.walletType}
+                    iconId={getWalletIconId(baseWallet.walletType)}
+                    size={44}
+                  />
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                      Base Amount · {getWalletName(baseWallet.walletType, baseWallet.label)}
+                    </h3>
+                    <p className="text-xs text-slate-500 font-mono-num">
+                      Available:{' '}
+                      {formatDisplayMoney(baseWallet.balance, baseWallet.currency, hideAmounts)}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setBaseWalletId(null)}
+                  aria-label="Close"
+                  className="w-9 h-9 flex items-center justify-center rounded-full text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <form onSubmit={handleBaseSubmit} className="space-y-4">
+                {baseError && (
+                  <div
+                    role="alert"
+                    className="bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 text-xs rounded-xl p-3"
+                  >
+                    {baseError}
+                  </div>
+                )}
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    Base amount
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    autoFocus
+                    value={baseAmountInput}
+                    onChange={(e) => {
+                      setBaseAmountInput(e.target.value);
+                      if (baseError) setBaseError(null);
+                    }}
+                    placeholder="0.00"
+                    className="w-full h-11 px-3.5 text-base font-mono-num bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl focus:outline-none focus:border-teal-600"
+                  />
+                  <p className="mt-1.5 text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
+                    The amount this wallet had before any add or withdraw entries. Changing it updates
+                    the available balance and leaves the recorded entries as they are.
+                  </p>
+                </div>
+
+                {basePreviewBalance !== null && (
+                  <div className="flex items-center justify-between gap-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 py-2">
+                    <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                      New available balance
+                    </span>
+                    <span className="text-sm font-extrabold font-mono-num text-slate-900 dark:text-white shrink-0">
+                      {formatDisplayMoney(basePreviewBalance, baseWallet.currency, hideAmounts)}
+                    </span>
+                  </div>
+                )}
+
+                <div className="flex items-center gap-3 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setBaseWalletId(null)}
+                    className="flex-1 h-11 text-sm font-medium text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 rounded-2xl cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={baseSubmitting}
+                    className={`flex-[2] h-11 text-sm font-semibold text-white ${theme.accentBg} ${theme.accentBgHover} disabled:opacity-60 rounded-2xl cursor-pointer transition-colors`}
+                  >
+                    {baseSubmitting ? 'Saving...' : 'Save Base Amount'}
                   </button>
                 </div>
               </form>
